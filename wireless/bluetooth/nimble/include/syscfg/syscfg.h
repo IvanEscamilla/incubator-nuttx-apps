@@ -130,6 +130,7 @@
 
 #ifdef CONFIG_NIMBLE_MESH
 #  define MYNEWT_VAL_BLE_MESH                       (1)
+#  include "syscfg/syscfg_mesh.h"
 #else
 #  define MYNEWT_VAL_BLE_MESH                       (0)
 #endif

@@ -1,0 +1,94 @@
+--- a/nimble/host/mesh/include/mesh/atomic.h
++++ b/nimble/host/mesh/include/mesh/atomic.h
+@@ -9,6 +9,44 @@
+ #ifndef __ATOMIC_H__
+ #define __ATOMIC_H__
+ 
++#ifdef __NuttX__
++/* NuttX defines atomic_t and atomic_*() macros in <nuttx/atomic.h>, which
++ * most NuttX headers include.  Include it first, then give the mesh's own
++ * atomics names of their own.
++ */
++
++#include <nuttx/atomic.h>
++
++#define atomic_t bt_mesh_atomic_t
++#define atomic_val_t bt_mesh_atomic_val_t
++#undef atomic_add
++#define atomic_add bt_mesh_atomic_add
++#undef atomic_and
++#define atomic_and bt_mesh_atomic_and
++#undef atomic_cas
++#define atomic_cas bt_mesh_atomic_cas
++#undef atomic_clear
++#define atomic_clear bt_mesh_atomic_clear
++#undef atomic_dec
++#define atomic_dec bt_mesh_atomic_dec
++#undef atomic_get
++#define atomic_get bt_mesh_atomic_get
++#undef atomic_inc
++#define atomic_inc bt_mesh_atomic_inc
++#undef atomic_nand
++#define atomic_nand bt_mesh_atomic_nand
++#undef atomic_or
++#define atomic_or bt_mesh_atomic_or
++#undef atomic_set
++#define atomic_set bt_mesh_atomic_set
++#undef atomic_set_bit_to
++#define atomic_set_bit_to bt_mesh_atomic_set_bit_to
++#undef atomic_sub
++#define atomic_sub bt_mesh_atomic_sub
++#undef atomic_xor
++#define atomic_xor bt_mesh_atomic_xor
++#endif
++
+ #ifdef __cplusplus
+ extern "C"
+ {
+--- a/nimble/host/mesh/src/atomic.h
++++ b/nimble/host/mesh/src/atomic.h
+@@ -9,6 +9,44 @@
+ #ifndef __ATOMIC_H__
+ #define __ATOMIC_H__
+ 
++#ifdef __NuttX__
++/* NuttX defines atomic_t and atomic_*() macros in <nuttx/atomic.h>, which
++ * most NuttX headers include.  Include it first, then give the mesh's own
++ * atomics names of their own.
++ */
++
++#include <nuttx/atomic.h>
++
++#define atomic_t bt_mesh_atomic_t
++#define atomic_val_t bt_mesh_atomic_val_t
++#undef atomic_add
++#define atomic_add bt_mesh_atomic_add
++#undef atomic_and
++#define atomic_and bt_mesh_atomic_and
++#undef atomic_cas
++#define atomic_cas bt_mesh_atomic_cas
++#undef atomic_clear
++#define atomic_clear bt_mesh_atomic_clear
++#undef atomic_dec
++#define atomic_dec bt_mesh_atomic_dec
++#undef atomic_get
++#define atomic_get bt_mesh_atomic_get
++#undef atomic_inc
++#define atomic_inc bt_mesh_atomic_inc
++#undef atomic_nand
++#define atomic_nand bt_mesh_atomic_nand
++#undef atomic_or
++#define atomic_or bt_mesh_atomic_or
++#undef atomic_set
++#define atomic_set bt_mesh_atomic_set
++#undef atomic_set_bit_to
++#define atomic_set_bit_to bt_mesh_atomic_set_bit_to
++#undef atomic_sub
++#define atomic_sub bt_mesh_atomic_sub
++#undef atomic_xor
++#define atomic_xor bt_mesh_atomic_xor
++#endif
++
+ #ifdef __cplusplus
+ extern "C"
+ {

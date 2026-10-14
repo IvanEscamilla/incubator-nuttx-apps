@@ -46,6 +46,9 @@ $(NIMBLE_TAR):
 $(NIMBLE_UNPACKDIR): $(NIMBLE_TAR)
 	$(Q) tar zxf $(NIMBLE_TAR)
 	$(Q) mv mynewt-nimble-$(CONFIG_NIMBLE_REF) $(NIMBLE_UNPACKDIR)
+	$(Q) for p in $(sort $(wildcard patches/*.patch)); do \
+	       patch -s -p1 -d $(NIMBLE_UNPACKDIR) < $$p || exit 1; \
+	     done
 	$(Q) touch $(NIMBLE_UNPACKDIR)
 
 # Download and unpack tarball if no git repo found
