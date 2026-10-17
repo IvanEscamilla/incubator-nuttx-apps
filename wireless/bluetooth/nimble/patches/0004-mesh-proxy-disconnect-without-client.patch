@@ -1,0 +1,20 @@
+--- a/nimble/host/mesh/src/proxy_srv.c
++++ b/nimble/host/mesh/src/proxy_srv.c
+@@ -863,8 +863,16 @@
+ 		return;
+ 	}
+ 
+-	conn_count--;
++	/* A PB-GATT link of an unprovisioned node never became a proxy client
++	 * (gatt_connected() returns early without the proxy service), so there
++	 * is no client to clean up.
++	 */
+ 	client = find_client(conn.conn_handle);
++	if (!client) {
++		return;
++	}
++
++	conn_count--;
+ 	if (client->cli) {
+ 		bt_mesh_proxy_role_cleanup(client->cli);
+ 		client->cli = NULL;
