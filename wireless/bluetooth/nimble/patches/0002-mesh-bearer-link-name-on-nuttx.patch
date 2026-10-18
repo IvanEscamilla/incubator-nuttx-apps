@@ -1,0 +1,28 @@
+--- a/nimble/host/mesh/src/pb_adv.c
++++ b/nimble/host/mesh/src/pb_adv.c
+@@ -24,6 +24,11 @@
+ #include "beacon.h"
+ #include "mesh/glue.h"
+ 
++#ifdef __NuttX__
++/* NuttX's <unistd.h> declares link(); the link here is this bearer's own */
++#define link pb_adv_link
++#endif
++
+ #define GPCF(gpc)           (gpc & 0x03)
+ #define GPC_START(last_seg) (((last_seg) << 2) | 0x00)
+ #define GPC_ACK             0x01
+--- a/nimble/host/mesh/src/pb_gatt.c
++++ b/nimble/host/mesh/src/pb_gatt.c
+@@ -18,6 +18,11 @@
+ #include "syscfg/syscfg.h"
+ #include "pb_gatt_srv.h"
+ 
++#ifdef __NuttX__
++/* NuttX's <unistd.h> declares link(); the link here is this bearer's own */
++#define link pb_gatt_link
++#endif
++
+ #if MYNEWT_VAL(BLE_MESH_PB_GATT)
+ struct prov_bearer_send_cb {
+ 	prov_bearer_send_complete_t cb;

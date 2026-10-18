@@ -1,0 +1,13 @@
+--- a/porting/npl/nuttx/include/nimble/nimble_npl_os_log.h
++++ b/porting/npl/nuttx/include/nimble/nimble_npl_os_log.h
+@@ -61,4 +61,10 @@
+ #define BLE_EATT_LOG_ERROR(msg, ...)    nimble_err(msg, ##__VA_ARGS__)
+ #define BLE_EATT_LOG_CRITICAL(msg, ...) nimble_err(msg, ##__VA_ARGS__)
+ 
++/* Log macros of the mesh modules (logcfg_mesh.h in nuttx-apps) */
++
++#ifdef CONFIG_NIMBLE_MESH
++#include "logcfg/logcfg_mesh.h"
++#endif
++
+ #endif  /* _NIMBLE_NPL_OS_LOG_H_ */
