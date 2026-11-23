@@ -50,6 +50,31 @@ config NIMBLE_MESH
 	bool "Apache NimBLE mesh support"
 	default n
 	depends on EXPERIMENTAL
+	select NIMBLE_ROLE_OBSERVER
+	select NIMBLE_ROLE_BROADCASTER
+
+config NIMBLE_MESH_CDB
+	bool "Mesh configuration database (provisioner)"
+	default n
+	depends on NIMBLE_MESH
+	---help---
+		Keeps the device keys of provisioned nodes (needed by the Config
+		Client). Enable on a mesh provisioner only.
+
+config NIMBLE_MESH_CDB_NODE_COUNT
+	int "Mesh CDB node count"
+	default 8
+	depends on NIMBLE_MESH_CDB
+
+config NIMBLE_MESH_CDB_SUBNET_COUNT
+	int "Mesh CDB subnet count"
+	default 1
+	depends on NIMBLE_MESH_CDB
+
+config NIMBLE_MESH_CDB_APP_KEY_COUNT
+	int "Mesh CDB application key count"
+	default 1
+	depends on NIMBLE_MESH_CDB
 
 menu "NimBLE role configuration"
 
