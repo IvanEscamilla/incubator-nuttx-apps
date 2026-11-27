@@ -170,6 +170,11 @@ if(CONFIG_NIMBLE)
                                PUBLIC mynewt-nimble/nimble/host/mesh/include)
   endif()
 
+  if(CONFIG_NIMBLE_MESH_SETTINGS)
+    list(APPEND SRCS src/nuttx_conf.c)
+    list(APPEND SRCS src/nuttx_base64.c)
+  endif()
+
   set(INCLUDES
       mynewt-nimble/nimble/include
       mynewt-nimble/nimble/host/include

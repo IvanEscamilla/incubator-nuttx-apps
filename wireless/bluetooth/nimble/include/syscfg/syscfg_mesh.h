@@ -521,7 +521,11 @@
 #endif
 
 #ifndef MYNEWT_VAL_BLE_MESH_SETTINGS
-#  define MYNEWT_VAL_BLE_MESH_SETTINGS (0)
+#  ifdef CONFIG_NIMBLE_MESH_SETTINGS
+#    define MYNEWT_VAL_BLE_MESH_SETTINGS (1)
+#  else
+#    define MYNEWT_VAL_BLE_MESH_SETTINGS (0)
+#  endif
 #endif
 
 #ifndef MYNEWT_VAL_BLE_MESH_SETTINGS_LOG_LVL
@@ -590,6 +594,16 @@
 
 #ifndef MYNEWT_VAL_BLE_MESH_UNPROV_BEACON_INT
 #  define MYNEWT_VAL_BLE_MESH_UNPROV_BEACON_INT (5)
+#endif
+
+/* Mynewt boot-time check, normally from sysinit/sysinit.h; the Mesh sources
+ * use it without including that header.
+ */
+
+#include <assert.h>
+
+#ifndef SYSINIT_PANIC_ASSERT_MSG
+#  define SYSINIT_PANIC_ASSERT_MSG(rc, msg) assert(rc)
 #endif
 
 #endif /* __APPS_WIRELESS_BLUETOOTH_NIMBLE_INCLUDE_SYSCFG_SYSCFG_MESH_H */

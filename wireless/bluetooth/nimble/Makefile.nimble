@@ -50,6 +50,11 @@ CSRCS += $(wildcard $(NIMBLE_ROOT)/porting/npl/nuttx/src/*.c)
 CSRCS += $(wildcard $(NIMBLE_ROOT)/nimble/transport/socket/src/*.c)
 CSRCS += $(TINYCRYPT_SRC)
 
+ifneq ($(CONFIG_NIMBLE_MESH_SETTINGS),)
+CSRCS += $(APPDIR)/wireless/bluetooth/nimble/src/nuttx_conf.c
+CSRCS += $(APPDIR)/wireless/bluetooth/nimble/src/nuttx_base64.c
+endif
+
 # Add NPL and all NimBLE directories to include paths
 
 NIMBLE_ALL_INC =  $(APPDIR)/wireless/bluetooth/nimble/include

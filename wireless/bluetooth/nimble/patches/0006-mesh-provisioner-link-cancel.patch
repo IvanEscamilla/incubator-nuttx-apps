@@ -1,0 +1,38 @@
+--- a/nimble/host/mesh/include/mesh/main.h
++++ b/nimble/host/mesh/include/mesh/main.h
+@@ -493,6 +493,14 @@
+ int bt_mesh_provision_adv(const uint8_t uuid[16], uint16_t net_idx, uint16_t addr,
+ 			  uint8_t attention_duration);
+ 
++/** @brief Cancel the active provisioner link.
++ *
++ * This is intended for a provisioner-owned PB-ADV or PB-GATT attempt.  It
++ * closes the bearer and lets the normal link-close callback release the
++ * provisioner state.
++ */
++int bt_mesh_prov_link_cancel(void);
++
+ /** @brief Check if the local node has been provisioned.
+  *
+  *  This API can be used to check if the local node has been provisioned
+--- a/nimble/host/mesh/src/provisioner.c
++++ b/nimble/host/mesh/src/provisioner.c
+@@ -69,6 +69,18 @@
+ 	prov_link_close(PROV_BEARER_LINK_STATUS_FAIL);
+ }
+ 
++int bt_mesh_prov_link_cancel(void)
++{
++	if (!atomic_test_bit(bt_mesh_prov_link.flags, LINK_ACTIVE) ||
++	    !atomic_test_bit(bt_mesh_prov_link.flags, PROVISIONER) ||
++	    bt_mesh_prov_link.bearer == NULL) {
++		return -EALREADY;
++	}
++
++	prov_link_close(PROV_BEARER_LINK_STATUS_FAIL);
++	return 0;
++}
++
+ static void send_invite(void)
+ {
+ 	struct os_mbuf *inv = PROV_BUF(PDU_LEN_INVITE);

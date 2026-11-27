@@ -61,6 +61,19 @@ config NIMBLE_MESH_CDB
 		Keeps the device keys of provisioned nodes (needed by the Config
 		Client). Enable on a mesh provisioner only.
 
+config NIMBLE_MESH_SETTINGS
+	bool "Persistent Mesh settings"
+	default n
+	depends on NIMBLE_MESH
+	---help---
+		Persist NimBLE Mesh network, CDB, RPL and model settings in the
+		LittleFS data partition through the NuttX config adapter.
+
+config NIMBLE_MESH_SETTINGS_PATH
+	string "Mesh settings file"
+	default "/data/nimble_mesh.conf"
+	depends on NIMBLE_MESH_SETTINGS
+
 config NIMBLE_MESH_CDB_NODE_COUNT
 	int "Mesh CDB node count"
 	default 8
