@@ -1,0 +1,31 @@
+Mesh settings: bound the base64 decode in settings_bytes_from_str
+
+base64_decode() ignores the capacity of the destination, so a stored value
+longer than the expected struct overflowed the caller's stack buffer. Return
+-EINVAL when the decoded value cannot fit in *len.
+
+--- a/nimble/host/mesh/src/glue.c
++++ b/nimble/host/mesh/src/glue.c
+@@ -992,6 +992,22 @@
+ 
+ int settings_bytes_from_str(char *val_str, void *vp, int *len)
+ {
++    size_t n = strlen(val_str);
++    size_t pad = 0;
++    size_t max;
++
++    /* Decoded size of padded or unpadded base64; base64_decode() does not
++     * check the capacity of vp, so refuse values that cannot fit.
++     */
++    while (pad < 2 && pad < n && val_str[n - 1 - pad] == '=') {
++        pad++;
++    }
++
++    max = ((n - pad) * 3) / 4;
++    if (max > (size_t)*len) {
++        return -EINVAL;
++    }
++
+     *len = base64_decode(val_str, vp);
+     return 0;
+ }

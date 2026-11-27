@@ -1,0 +1,398 @@
+Mesh settings: register handlers by name and fix the CDB restore paths
+
+All Mesh conf handlers were registered as "bt_mesh", so every record reached
+every handler (net_set parsed cdb/... records, etc.). Register each handler
+with its own prefix (bt_mesh/Net, bt_mesh/cdb, ...); the NuttX conf layer
+matches by prefix and passes the remaining path as argv.
+
+cdb_set treated the value as a name and cdb_node_set used sizeof(pointer) as
+the value capacity; parse the kind and index from argv, decode the value with
+the right size and delete on an empty value. Also initialise the length in
+va_set.
+
+bt_mesh_init guarded bt_mesh_cdb_init() with a bare #if CONFIG_BT_MESH_CDB,
+which expands to an undefined identifier (0) on NuttX, so the CDB conf handler
+was never registered and every bt_mesh/cdb/... record was silently skipped on
+restore. Use IS_ENABLED().
+
+--- a/nimble/host/mesh/src/access.c
++++ b/nimble/host/mesh/src/access.c
+@@ -1282,7 +1282,7 @@
+ 
+ #if MYNEWT_VAL(BLE_MESH_SETTINGS)
+ static struct conf_handler bt_mesh_sig_mod_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/s",
+ 	.ch_get = NULL,
+ 	.ch_set = sig_mod_set,
+ 	.ch_commit = NULL,
+@@ -1290,7 +1290,7 @@
+ };
+ 
+ static struct conf_handler bt_mesh_vnd_mod_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/v",
+ 	.ch_get = NULL,
+ 	.ch_set = vnd_mod_set,
+ 	.ch_commit = NULL,
+--- a/nimble/host/mesh/src/app_keys.c
++++ b/nimble/host/mesh/src/app_keys.c
+@@ -695,7 +695,7 @@
+ 
+ #if MYNEWT_VAL(BLE_MESH_SETTINGS)
+ static struct conf_handler bt_mesh_app_key_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/AppKey",
+ 	.ch_get = NULL,
+ 	.ch_set = app_key_set,
+ 	.ch_commit = NULL,
+--- a/nimble/host/mesh/src/cdb.c
++++ b/nimble/host/mesh/src/cdb.c
+@@ -161,16 +161,23 @@
+ }
+ 
+ #if MYNEWT_VAL(BLE_MESH_SETTINGS)
+-static int cdb_net_set(int argc, char *val)
++/* Handler "bt_mesh/cdb": argv[0] is Net, Node, Subnet or AppKey and argv[1]
++ * the hexadecimal index.
++ */
++static int cdb_net_set(char *val)
+ {
+ 	struct net_val net;
+ 	int len, err;
+ 
++	if (val == NULL || val[0] == '\0') {
++		return 0;
++	}
++
+ 	len = sizeof(net);
+ 	err = settings_bytes_from_str(val, &net, &len);
+-	if (err) {
++	if (err || len != sizeof(net)) {
+ 		BT_ERR("Failed to set \'cdb_net\'");
+-		return err;
++		return -EINVAL;
+ 	}
+ 
+ 	bt_mesh_cdb.iv_index = net.iv_index;
+@@ -184,23 +191,16 @@
+ 	return 0;
+ }
+ 
+-static int cdb_node_set(int argc, char *str)
++static int cdb_node_set(char *name, char *str)
+ {
+ 	struct bt_mesh_cdb_node *node;
+ 	struct node_val val;
+ 	uint16_t addr;
+ 	int len, err;
+ 
+-	if (argc < 1) {
+-		BT_ERR("Insufficient number of arguments");
+-		return -ENOENT;
+-	}
+-
+-	addr = strtol(str, NULL, 16);
+-	len = sizeof(str);
++	addr = strtol(name, NULL, 16);
+ 
+-	if (argc < 1) {
+-		BT_DBG("val (null)");
++	if (str == NULL || str[0] == '\0') {
+ 		BT_DBG("Deleting node 0x%04x", addr);
+ 
+ 		node = bt_mesh_cdb_node_get(addr);
+@@ -211,9 +211,10 @@
+ 		return 0;
+ 	}
+ 
++	len = sizeof(val);
+ 	err = settings_bytes_from_str(str, &val, &len);
+ 	if (err) {
+-		BT_ERR("Failed to decode value %s (err %d)", val, err);
++		BT_ERR("Failed to decode node value (err %d)", err);
+ 		return -EINVAL;
+ 	}
+ 
+@@ -225,7 +226,7 @@
+ 	node = bt_mesh_cdb_node_get(addr);
+ 	if (!node) {
+ 		node = bt_mesh_cdb_node_alloc(val.uuid, addr, val.num_elem,
+-					      			  val.net_idx);
++					      val.net_idx);
+ 	}
+ 
+ 	if (!node) {
+@@ -245,24 +246,17 @@
+ 	return 0;
+ }
+ 
+-static int cdb_subnet_set(int argc, char *name)
++static int cdb_subnet_set(char *name, char *str)
+ {
+ 	struct bt_mesh_cdb_subnet *sub;
+ 	struct net_key_val key;
+ 	uint16_t net_idx;
+-	int len, len_rd, err;
+-
+-	if (!name) {
+-		BT_ERR("Insufficient number of arguments");
+-		return -ENOENT;
+-	}
++	int len, err;
+ 
+-	len_rd = sizeof(sub);
+ 	net_idx = strtol(name, NULL, 16);
+ 	sub = bt_mesh_cdb_subnet_get(net_idx);
+ 
+-	if (len_rd == 0) {
+-		BT_DBG("val (null)");
++	if (str == NULL || str[0] == '\0') {
+ 		if (!sub) {
+ 			BT_ERR("No subnet with NetKeyIndex 0x%03x", net_idx);
+ 			return -ENOENT;
+@@ -274,26 +268,20 @@
+ 	}
+ 
+ 	len = sizeof(key);
+-	err = settings_bytes_from_str(name, &key, &len);
+-	if (err) {
++	err = settings_bytes_from_str(str, &key, &len);
++	if (err || len != sizeof(key)) {
+ 		BT_ERR("Failed to set \'net-key\'");
+-		return err;
++		return -EINVAL;
+ 	}
+ 
+ 	if (sub) {
+ 		BT_DBG("Updating existing NetKeyIndex 0x%03x", net_idx);
+-
+-		sub->kr_phase = key.kr_phase;
+-		memcpy(sub->keys[0].net_key, &key.val[0], 16);
+-		memcpy(sub->keys[1].net_key, &key.val[1], 16);
+-
+-		return 0;
+-	}
+-
+-	sub = bt_mesh_cdb_subnet_alloc(net_idx);
+-	if (!sub) {
+-		BT_ERR("No space to allocate a new subnet");
+-		return -ENOMEM;
++	} else {
++		sub = bt_mesh_cdb_subnet_alloc(net_idx);
++		if (!sub) {
++			BT_ERR("No space to allocate a new subnet");
++			return -ENOMEM;
++		}
+ 	}
+ 
+ 	sub->kr_phase = key.kr_phase;
+@@ -305,21 +293,19 @@
+ 	return 0;
+ }
+ 
+-static int cdb_app_key_set(int argc, char *name)
++static int cdb_app_key_set(char *name, char *str)
+ {
+ 	struct bt_mesh_cdb_app_key *app;
+ 	struct app_key_val key;
+ 	uint16_t app_idx;
+-	int len_rd, err;
++	int len, err;
+ 
+ 	app_idx = strtol(name, NULL, 16);
+-	len_rd = sizeof(key);
++	app = bt_mesh_cdb_app_key_get(app_idx);
+ 
+-	if (len_rd == 0) {
+-		BT_DBG("val (null)");
++	if (str == NULL || str[0] == '\0') {
+ 		BT_DBG("Deleting AppKeyIndex 0x%03x", app_idx);
+ 
+-		app = bt_mesh_cdb_app_key_get(app_idx);
+ 		if (app) {
+ 			bt_mesh_cdb_app_key_del(app, false);
+ 		}
+@@ -327,13 +313,13 @@
+ 		return 0;
+ 	}
+ 
+-	err = settings_bytes_from_str(name, &key, &len_rd);
+-	if (err) {
++	len = sizeof(key);
++	err = settings_bytes_from_str(str, &key, &len);
++	if (err || len != sizeof(key)) {
+ 		BT_ERR("Failed to set \'app-key\'");
+-		return err;
++		return -EINVAL;
+ 	}
+ 
+-	app = bt_mesh_cdb_app_key_get(app_idx);
+ 	if (!app) {
+ 		app = bt_mesh_cdb_app_key_alloc(key.net_idx, app_idx);
+ 	}
+@@ -351,40 +337,35 @@
+ 	return 0;
+ }
+ 
+-static int cdb_set(int argc, char **argv, char *name)
++static int cdb_set(int argc, char **argv, char *val)
+ {
+-	int len;
+-	char *next;
+-
+ 	if (argc < 1) {
+ 		BT_ERR("Insufficient number of arguments");
+ 		return -ENOENT;
+ 	}
+ 
+-	if (!strcmp(name, "Net")) {
+-		return cdb_net_set(1, name);
++	if (!strcmp(argv[0], "Net")) {
++		return cdb_net_set(val);
+ 	}
+ 
+-	len = settings_name_next(name, &next);
+-
+-	if (!next) {
++	if (argc < 2) {
+ 		BT_ERR("Insufficient number of arguments");
+ 		return -ENOENT;
+ 	}
+ 
+-	if (!strncmp(name, "Node", len)) {
+-		return cdb_node_set(1, next);
++	if (!strcmp(argv[0], "Node")) {
++		return cdb_node_set(argv[1], val);
+ 	}
+ 
+-	if (!strncmp(name, "Subnet", len)) {
+-		return cdb_subnet_set(1, next);
++	if (!strcmp(argv[0], "Subnet")) {
++		return cdb_subnet_set(argv[1], val);
+ 	}
+ 
+-	if (!strncmp(name, "AppKey", len)) {
+-		return cdb_app_key_set(1, next);
++	if (!strcmp(argv[0], "AppKey")) {
++		return cdb_app_key_set(argv[1], val);
+ 	}
+ 
+-	BT_WARN("Unknown module key %s", name);
++	BT_WARN("Unknown module key %s", argv[0]);
+ 	return -ENOENT;
+ }
+ #endif
+@@ -1121,7 +1102,7 @@
+ 
+ #if MYNEWT_VAL(BLE_MESH_SETTINGS)
+ static struct conf_handler bt_mesh_cdb_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/cdb",
+ 	.ch_get = NULL,
+ 	.ch_set = cdb_set,
+ 	.ch_commit = NULL,
+--- a/nimble/host/mesh/src/cfg.c
++++ b/nimble/host/mesh/src/cfg.c
+@@ -340,7 +340,7 @@
+ }
+ 
+ static struct conf_handler bt_mesh_cfg_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/Cfg",
+ 	.ch_get = NULL,
+ 	.ch_set = cfg_set,
+ 	.ch_commit = NULL,
+--- a/nimble/host/mesh/src/heartbeat.c
++++ b/nimble/host/mesh/src/heartbeat.c
+@@ -444,7 +444,7 @@
+ }
+ 
+ static struct conf_handler bt_mesh_hb_pub_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/HBPub",
+ 	.ch_get = NULL,
+ 	.ch_set = hb_pub_set,
+ 	.ch_commit = NULL,
+--- a/nimble/host/mesh/src/mesh.c
++++ b/nimble/host/mesh/src/mesh.c
+@@ -337,7 +337,7 @@
+ #if CONFIG_BT_MESH_LABEL_COUNT > 0
+ 	bt_mesh_va_init();
+ #endif
+-#if CONFIG_BT_MESH_CDB
++#if IS_ENABLED(CONFIG_BT_MESH_CDB)
+ 	bt_mesh_cdb_init();
+ #endif
+ 	bt_mesh_cfg_default_set();
+--- a/nimble/host/mesh/src/net.c
++++ b/nimble/host/mesh/src/net.c
+@@ -1016,7 +1016,7 @@
+ }
+ 
+ static struct conf_handler bt_mesh_net_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/Net",
+ 	.ch_get = NULL,
+ 	.ch_set = net_set,
+ 	.ch_commit = NULL,
+@@ -1024,7 +1024,7 @@
+ };
+ 
+ static struct conf_handler bt_mesh_iv_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/IV",
+ 	.ch_get = NULL,
+ 	.ch_set = iv_set,
+ 	.ch_commit = NULL,
+@@ -1032,7 +1032,7 @@
+ };
+ 
+ static struct conf_handler bt_mesh_seq_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/Seq",
+ 	.ch_get = NULL,
+ 	.ch_set = seq_set,
+ 	.ch_commit = NULL,
+--- a/nimble/host/mesh/src/rpl.c
++++ b/nimble/host/mesh/src/rpl.c
+@@ -359,7 +359,7 @@
+ 
+ #if MYNEWT_VAL(BLE_MESH_SETTINGS)
+ static struct conf_handler bt_mesh_rpl_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/RPL",
+ 	.ch_get = NULL,
+ 	.ch_set = rpl_set,
+ 	.ch_commit = NULL,
+--- a/nimble/host/mesh/src/subnet.c
++++ b/nimble/host/mesh/src/subnet.c
+@@ -864,7 +864,7 @@
+ 
+ #if MYNEWT_VAL(BLE_MESH_SETTINGS)
+ static struct conf_handler bt_mesh_net_key_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/NetKey",
+ 	.ch_get = NULL,
+ 	.ch_set = net_key_set,
+ 	.ch_commit = NULL,
+--- a/nimble/host/mesh/src/transport.c
++++ b/nimble/host/mesh/src/transport.c
+@@ -1806,7 +1806,7 @@
+ 	struct va_val va;
+ 	struct virtual_addr *lab;
+ 	uint16_t index;
+-	int len, err;
++	int len = sizeof(va), err;
+ 
+ 	if (argc < 1) {
+ 			BT_ERR("Insufficient number of arguments");
+@@ -1900,7 +1900,7 @@
+ }
+ 
+ static struct conf_handler bt_mesh_va_conf_handler = {
+-	.ch_name = "bt_mesh",
++	.ch_name = "bt_mesh/Va",
+ 	.ch_get = NULL,
+ 	.ch_set = va_set,
+ 	.ch_commit = NULL,

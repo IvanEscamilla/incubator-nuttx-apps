@@ -1,0 +1,30 @@
+--- a/nimble/transport/socket/src/ble_hci_socket.c
++++ b/nimble/transport/socket/src/ble_hci_socket.c
+@@ -492,9 +492,9 @@
+                 break;
+             }
+             memcpy(data, &bhss->rx_data[1], len - 1);
+-            OS_ENTER_CRITICAL(sr);
++            /* No critical section: on NuttX it is a mutex and the call can
++             * block on the full host queue while the host task needs it. */
+             rc = ble_transport_to_hs_evt(data);
+-            OS_EXIT_CRITICAL(sr);
+             if (rc) {
+                 ble_transport_free(data);
+                 STATS_INC(hci_sock_stats, ierr);
+@@ -527,13 +527,13 @@
+                 os_mbuf_free_chain(m);
+                 break;
+             }
+-            OS_ENTER_CRITICAL(sr);
+ #if MYNEWT_VAL(BLE_CONTROLLER)
++            OS_ENTER_CRITICAL(sr);
+             ble_transport_to_ll_acl(m);
++            OS_EXIT_CRITICAL(sr);
+ #else
+             ble_transport_to_hs_acl(m);
+ #endif
+-            OS_EXIT_CRITICAL(sr);
+             break;
+         case BLE_HCI_UART_H4_ISO:
+             if (bhss->rx_off < BLE_HCI_DATA_HDR_SZ) {

@@ -5,6 +5,7 @@
 #include <config/config.h>
 
 #include <errno.h>
+#include <stdbool.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -20,6 +21,7 @@
 #define NUTTX_CONF_HANDLERS 16
 #define NUTTX_CONF_LINE_MAX 768
 #define NUTTX_CONF_ARGS_MAX 8
+#define NUTTX_CONF_NAME_MAX 128
 
 static struct conf_handler *g_handlers[NUTTX_CONF_HANDLERS];
 static size_t g_handler_count;
@@ -48,41 +50,77 @@ int conf_register(struct conf_handler *handler)
   return 0;
 }
 
+static pthread_mutex_t g_save_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool g_frozen;
+
+/* After nuttx_conf_freeze() saves are dropped until the next boot (used by
+ * `hmp mesh wipe` so pending Mesh stores cannot recreate the file). */
+
+void nuttx_conf_freeze(void)
+{
+  pthread_mutex_lock(&g_save_lock);
+  g_frozen = true;
+  pthread_mutex_unlock(&g_save_lock);
+}
+
+/* A handler is selected by prefix: ch_name "bt_mesh/Net" matches the record
+ * "bt_mesh/Net" and ch_name "bt_mesh" matches every "bt_mesh/..." record.
+ * argv holds the path components after the handler name (Mynewt
+ * conf_parse_and_lookup semantics). */
+
 static int conf_dispatch(char *name, char *value)
 {
+  char copy[NUTTX_CONF_NAME_MAX];
   char *argv[NUTTX_CONF_ARGS_MAX];
-  char *part;
-  char *save;
-  int argc = 0;
+  size_t namelen = strlen(name);
   size_t i;
   int rc = 0;
 
-  part = strtok_r(name, "/", &save);
-  if (part == NULL)
+  if (namelen == 0)
     {
       return -EINVAL;
     }
 
-  while (argc < NUTTX_CONF_ARGS_MAX && (part = strtok_r(NULL, "/", &save)))
-    {
-      argv[argc++] = part;
-    }
-
-  if (part != NULL)
+  if (namelen >= sizeof(copy))
     {
       return -ENAMETOOLONG;
     }
 
   for (i = 0; i < g_handler_count; i++)
     {
-      if (strcmp(g_handlers[i]->ch_name, name) == 0 &&
-          g_handlers[i]->ch_set != NULL)
+      size_t n = strlen(g_handlers[i]->ch_name);
+      char *p;
+      int argc = 0;
+      int one;
+
+      if (g_handlers[i]->ch_set == NULL || strncmp(name, g_handlers[i]->ch_name, n) != 0 ||
+          (name[n] != '/' && name[n] != '\0'))
         {
-          int one = g_handlers[i]->ch_set(argc, argv, value);
-          if (one != 0 && rc == 0)
+          continue;
+        }
+
+      memcpy(copy, name, namelen + 1);
+      p = copy + n;
+      while (*p == '/')
+        {
+          *p++ = '\0';
+          if (argc == NUTTX_CONF_ARGS_MAX)
             {
-              rc = one;
+              return -ENAMETOOLONG;
             }
+
+          argv[argc++] = p;
+          p = strchr(p, '/');
+          if (p == NULL)
+            {
+              break;
+            }
+        }
+
+      one = g_handlers[i]->ch_set(argc, argv, value);
+      if (one != 0 && rc == 0)
+        {
+          rc = one;
         }
     }
 
@@ -159,7 +197,6 @@ int conf_load(void)
   return 0;
 }
 
-static pthread_mutex_t g_save_lock = PTHREAD_MUTEX_INITIALIZER;
 static char *g_save_buf;
 
 static int conf_save_locked(const char *name, const char *value,
@@ -176,6 +213,12 @@ int conf_save_one(const char *name, const char *value)
   int rc;
 
   pthread_mutex_lock(&g_save_lock);
+  if (g_frozen)
+    {
+      pthread_mutex_unlock(&g_save_lock);
+      return 0;
+    }
+
   if (g_save_buf == NULL)
     {
       g_save_buf = malloc(2 * NUTTX_CONF_LINE_MAX);
