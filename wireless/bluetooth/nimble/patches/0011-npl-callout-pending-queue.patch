@@ -1,0 +1,58 @@
+NimBLE: queue expired NuttX NPL callouts instead of a single pending slot
+
+The NuttX port hands an expired timer to the callout thread through one
+global pending_callout pointer. When two callouts expire before the thread
+runs, the second overwrites the first and the first never fires. The mesh
+unprovisioned beacon timer is one-shot and re-armed only by its own handler,
+so losing it stops the beacons for the rest of the pairing window.
+Use a small ring buffer of pending callouts.
+
+diff -urN a/porting/npl/nuttx/src/os_callout.c b/porting/npl/nuttx/src/os_callout.c
+--- a/porting/npl/nuttx/src/os_callout.c
++++ b/porting/npl/nuttx/src/os_callout.c
+@@ -32,7 +32,15 @@
+ #define CONFIG_NIMBLE_CALLOUT_THREAD_STACKSIZE 1024
+ #endif
+ 
+-struct ble_npl_callout *pending_callout = NULL;
++/* Expired callouts waiting for the callout thread. This is a queue, not a
++ * single slot: two timers expiring before the thread runs used to overwrite
++ * each other and the lost one, often the one-shot beacon timer, never fired
++ * again. */
++#define CALLOUT_PENDING_MAX 32
++
++static struct ble_npl_callout *pending_callouts[CALLOUT_PENDING_MAX];
++static unsigned int pending_head;
++static unsigned int pending_count;
+ 
+ bool thread_started = false;
+ pthread_t callout_thread;
+@@ -46,12 +54,13 @@
+ 
+     while (true) {
+         pthread_mutex_lock(&callout_mutex);
+-        while (!pending_callout) {
++        while (pending_count == 0) {
+           pthread_cond_wait(&callout_cond, &callout_mutex);
+         }
+ 
+-        c = pending_callout;
+-        pending_callout = NULL;
++        c = pending_callouts[pending_head];
++        pending_head = (pending_head + 1) % CALLOUT_PENDING_MAX;
++        pending_count--;
+         pthread_mutex_unlock(&callout_mutex);
+ 
+         /* Invoke callback */
+@@ -73,7 +82,10 @@
+     assert(c);
+ 
+     pthread_mutex_lock(&callout_mutex);
+-    pending_callout = c;
++    if (pending_count < CALLOUT_PENDING_MAX) {
++        pending_callouts[(pending_head + pending_count) % CALLOUT_PENDING_MAX] = c;
++        pending_count++;
++    }
+     pthread_cond_signal(&callout_cond);
+     pthread_mutex_unlock(&callout_mutex);
+ }
