@@ -1,0 +1,52 @@
+NimBLE: fix the adv thread spin and the NuttX eventq timed wait
+
+The legacy mesh adv thread passed K_FOREVER (-1) to ble_npl_eventq_get as a
+ms-to-ticks value, which is not BLE_NPL_TIME_FOREVER, so the timed path ran.
+That path left timespec.tv_sec uninitialised and used the wrong divisor, so
+mq_timedreceive failed at once and the thread looped every tick, calling
+ble_gap_adv_stop (and restarting the proxy advertisement) around 100 times
+a second, which disturbed advertising, scanning and the host queue.
+Map K_FOREVER to BLE_NPL_TIME_FOREVER and compute the absolute timeout
+correctly in the NuttX port.
+
+diff -urN a/nimble/host/mesh/src/adv_legacy.c b/nimble/host/mesh/src/adv_legacy.c
+--- a/nimble/host/mesh/src/adv_legacy.c	2025-09-01 02:38:46.000000000 -0600
++++ b/nimble/host/mesh/src/adv_legacy.c	2026-11-28 13:42:32.711797976 -0600
+@@ -155,7 +155,14 @@
+ 					BT_DBG("PB-GATT Advertising up to %d ms", (int) adv_timeout);
+ 				}
+ 
+-				ev = ble_npl_eventq_get(&bt_mesh_adv_queue, ble_npl_time_ms_to_ticks32(adv_timeout));
++				/* K_FOREVER is -1; converted to ticks it is not
++				 * BLE_NPL_TIME_FOREVER and made the timed wait return at
++				 * once, spinning this loop and restarting the proxy
++				 * advertisement every tick. */
++				ev = ble_npl_eventq_get(&bt_mesh_adv_queue,
++							adv_timeout == K_FOREVER ?
++							BLE_NPL_TIME_FOREVER :
++							ble_npl_time_ms_to_ticks32(adv_timeout));
+ 				bt_le_adv_stop();
+ 			}
+ 		} else {
+diff -urN a/porting/npl/nuttx/src/os_eventq.c b/porting/npl/nuttx/src/os_eventq.c
+--- a/porting/npl/nuttx/src/os_eventq.c	2025-09-01 02:38:46.000000000 -0600
++++ b/porting/npl/nuttx/src/os_eventq.c	2026-11-28 13:42:32.711797976 -0600
+@@ -102,13 +102,14 @@
+       }
+     else
+       {
+-        struct timespec now, t;
++        struct timespec now, d, t;
+ 
+         clock_gettime(CLOCK_REALTIME, &now);
+ 
+-        t.tv_sec += tmo / USEC_PER_SEC;
+-        t.tv_nsec = (tmo - t.tv_sec) * NSEC_PER_MSEC;
+-        clock_timespec_add(&now, &t, &t);
++        /* The timeout is in milliseconds (ticks are 1 ms in this port). */
++        d.tv_sec = tmo / MSEC_PER_SEC;
++        d.tv_nsec = (tmo % MSEC_PER_SEC) * NSEC_PER_MSEC;
++        clock_timespec_add(&now, &d, &t);
+ 
+         do
+           {
