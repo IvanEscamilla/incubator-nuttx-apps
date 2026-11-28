@@ -2,6 +2,10 @@
  * apps/wireless/bluetooth/nimble/src/nuttx_conf.c
  ****************************************************************************/
 
+/****************************************************************************
+ * Included Files
+ ****************************************************************************/
+
 #include <config/config.h>
 
 #include <errno.h>
@@ -15,9 +19,17 @@
 #include <syslog.h>
 #include <unistd.h>
 
+/****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
 #ifndef CONFIG_NIMBLE_MESH_SETTINGS_PATH
 #  define CONFIG_NIMBLE_MESH_SETTINGS_PATH "/data/nimble_mesh.conf"
 #endif
+
+/****************************************************************************
+ * Private Data
+ ****************************************************************************/
 
 #define NUTTX_CONF_HANDLERS 16
 #define NUTTX_CONF_LINE_MAX 768
@@ -56,7 +68,8 @@ int conf_register(struct conf_handler *handler)
  * long enough to stall the host and time out segmented Mesh messages).  The
  * queue holds the last value per record name; the writer applies everything
  * pending in one atomic rewrite (temp file, fsync, rename).  g_save_lock
- * guards the queue, g_file_lock serializes the file writes. */
+ * guards the queue, g_file_lock serializes the file writes.
+ */
 
 #define NUTTX_CONF_QUEUE_MAX    24
 #define NUTTX_CONF_WRITER_STACK 6144
@@ -77,6 +90,14 @@ static size_t g_queue_count;
 static bool g_frozen;
 static bool g_writer_started;
 
+/****************************************************************************
+ * Private Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: conf_pending_free
+ ****************************************************************************/
+
 static void conf_pending_free(struct conf_pending *p)
 {
   free(p->name);
@@ -87,7 +108,16 @@ static void conf_pending_free(struct conf_pending *p)
 
 /* After nuttx_conf_freeze() saves are dropped until the next boot (used by
  * `hmp mesh wipe` so pending Mesh stores cannot recreate the file).  Waits
- * for a write in progress and discards what is still queued. */
+ * for a write in progress and discards what is still queued.
+ */
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: nuttx_conf_freeze
+ ****************************************************************************/
 
 void nuttx_conf_freeze(void)
 {
@@ -108,7 +138,8 @@ void nuttx_conf_freeze(void)
 }
 
 /* Wait until every queued save is in the file (read-your-writes before a
- * load).  A freeze discards the queue, so it also ends the wait. */
+ * load).  A freeze discards the queue, so it also ends the wait.
+ */
 
 static void conf_flush(void)
 {
@@ -126,7 +157,8 @@ static void conf_flush(void)
 /* A handler is selected by prefix: ch_name "bt_mesh/Net" matches the record
  * "bt_mesh/Net" and ch_name "bt_mesh" matches every "bt_mesh/..." record.
  * argv holds the path components after the handler name (Mynewt
- * conf_parse_and_lookup semantics). */
+ * conf_parse_and_lookup semantics).
+ */
 
 static int conf_dispatch(char *name, char *value)
 {
@@ -153,7 +185,8 @@ static int conf_dispatch(char *name, char *value)
       int argc = 0;
       int one;
 
-      if (g_handlers[i]->ch_set == NULL || strncmp(name, g_handlers[i]->ch_name, n) != 0 ||
+      if (g_handlers[i]->ch_set == NULL ||
+          strncmp(name, g_handlers[i]->ch_name, n) != 0 ||
           (name[n] != '/' && name[n] != '\0'))
         {
           continue;
@@ -212,8 +245,13 @@ int conf_load(void)
           int ch;
 
           /* Mynewt replays independent entries: one bad record must not
-           * prevent later Mesh/CDB records from restoring. */
-          while ((ch = fgetc(file)) != '\n' && ch != EOF) { }
+           * prevent later Mesh/CDB records from restoring.
+           */
+
+          while ((ch = fgetc(file)) != '\n' && ch != EOF)
+            {
+            }
+
           syslog(LOG_WARNING, "nimble conf: skipped oversized entry\n");
           continue;
         }
@@ -230,7 +268,9 @@ int conf_load(void)
       rc = conf_dispatch(line, equals);
       if (rc != 0)
         {
-          /* Never log the value: Mesh settings values can contain keys. */
+          /* Never log the value: Mesh settings values can contain keys.
+           */
+
           syslog(LOG_WARNING, "nimble conf: skipped key %s (%d)\n", line,
                  rc);
           rc = 0;
@@ -278,7 +318,11 @@ static int conf_write_batch(struct conf_pending *batch, size_t count,
   out = fopen(tmp, "w");
   if (out == NULL)
     {
-      if (old != NULL) fclose(old);
+      if (old != NULL)
+        {
+          fclose(old);
+        }
+
       return -errno;
     }
 
@@ -304,10 +348,18 @@ static int conf_write_batch(struct conf_pending *batch, size_t count,
             }
         }
 
-      if (!replaced && fputs(line, out) == EOF) { rc = -EIO; break; }
+      if (!replaced && fputs(line, out) == EOF)
+        {
+          rc = -EIO;
+          break;
+        }
     }
 
-  if (old != NULL) fclose(old);
+  if (old != NULL)
+    {
+      fclose(old);
+    }
+
   for (i = 0; rc == 0 && i < count; i++)
     {
       if (batch[i].value != NULL && batch[i].value[0] != '\0' &&
@@ -334,7 +386,8 @@ static int conf_write_batch(struct conf_pending *batch, size_t count,
 static void *conf_writer(void *arg)
 {
   /* Work buffers and the batch live in the user heap (PSRAM on the Hub Mini
-   * Plus; internal RAM is nearly full), not on this thread's stack. */
+   * Plus; internal RAM is nearly full), not on this thread's stack.
+   */
 
   struct conf_pending *batch;
   char *buf;
@@ -361,7 +414,8 @@ static void *conf_writer(void *arg)
         }
 
       /* Take the file lock before releasing the queue so a freeze cannot
-       * slip in between and see the batch as neither queued nor written. */
+       * slip in between and see the batch as neither queued nor written.
+       */
 
       pthread_mutex_unlock(&g_save_lock);
       pthread_mutex_lock(&g_file_lock);

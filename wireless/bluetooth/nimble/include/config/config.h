@@ -5,10 +5,19 @@
 #ifndef __APPS_WIRELESS_BLUETOOTH_NIMBLE_INCLUDE_CONFIG_CONFIG_H
 #define __APPS_WIRELESS_BLUETOOTH_NIMBLE_INCLUDE_CONFIG_CONFIG_H
 
+/****************************************************************************
+ * Included Files
+ ****************************************************************************/
+
 #include <assert.h>
 #include <stddef.h>
 
-/* Minimal Mynewt config API required by NimBLE Mesh settings. */
+/****************************************************************************
+ * Public Types
+ ****************************************************************************/
+
+/* Minimal Mynewt config API required by NimBLE Mesh settings.
+ */
 
 typedef int conf_handler_set_t(int argc, char *argv[], char *val);
 typedef int conf_handler_commit_t(void);
@@ -26,7 +35,12 @@ int conf_register(struct conf_handler *handler);
 int conf_load(void);
 int conf_save_one(const char *name, const char *value);
 
-/* Intended for host tests.  Production uses CONFIG_NIMBLE_MESH_SETTINGS_PATH. */
+/* Public Function Prototypes ***********************************************/
+
+/* Intended for host tests.  Production uses
+ * CONFIG_NIMBLE_MESH_SETTINGS_PATH.
+ */
+
 int nuttx_conf_set_path(const char *path);
 
 #endif
