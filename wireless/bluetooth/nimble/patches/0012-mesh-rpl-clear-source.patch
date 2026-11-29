@@ -1,0 +1,87 @@
+NimBLE: clear replay state when a CDB node is removed
+
+A reset node may restart its sequence numbers after being removed and later
+re-provisioned.  Clear every element's RPL entry when deleting its CDB node,
+including the persisted record, and expose a source-specific clear API for
+the provisioner to use before starting a fresh provisioning link.
+
+diff -urN a/nimble/host/mesh/include/mesh/main.h b/nimble/host/mesh/include/mesh/main.h
+--- a/nimble/host/mesh/include/mesh/main.h
++++ b/nimble/host/mesh/include/mesh/main.h
+@@ -586,6 +586,12 @@
+  */
+ void bt_mesh_rpl_pending_store(uint16_t addr);
+ 
++/** @brief Clear replay protection state for one source address.
++ *
++ * Removes both the in-memory and persisted entry when present.
++ */
++void bt_mesh_rpl_clear_src(uint16_t src);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff -urN a/nimble/host/mesh/src/rpl.h b/nimble/host/mesh/src/rpl.h
+--- a/nimble/host/mesh/src/rpl.h
++++ b/nimble/host/mesh/src/rpl.h
+@@ -27,6 +27,7 @@
+ bool bt_mesh_rpl_check(struct bt_mesh_net_rx *rx,
+ 			struct bt_mesh_rpl **match);
+ void bt_mesh_rpl_clear(void);
++void bt_mesh_rpl_clear_src(uint16_t src);
+ void bt_mesh_rpl_update(struct bt_mesh_rpl *rpl,
+ 			struct bt_mesh_net_rx *rx);
+ void bt_mesh_rpl_init(void);
+diff -urN a/nimble/host/mesh/src/rpl.c b/nimble/host/mesh/src/rpl.c
+--- a/nimble/host/mesh/src/rpl.c
++++ b/nimble/host/mesh/src/rpl.c
+@@ -166,6 +166,27 @@
+ 	}
+ }
+ 
++void bt_mesh_rpl_clear_src(uint16_t src)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(replay_list); i++) {
++		struct bt_mesh_rpl *rpl = &replay_list[i];
++
++		if (rpl->src != src) {
++			continue;
++		}
++
++		if (IS_ENABLED(CONFIG_BT_SETTINGS)) {
++			clear_rpl(rpl);
++		} else {
++			(void)memset(rpl, 0, sizeof(*rpl));
++		}
++
++		return;
++	}
++}
++
+ #if MYNEWT_VAL(BLE_MESH_SETTINGS)
+ static struct bt_mesh_rpl *bt_mesh_rpl_find(uint16_t src)
+ {
+diff -urN a/nimble/host/mesh/src/cdb.c b/nimble/host/mesh/src/cdb.c
+--- a/nimble/host/mesh/src/cdb.c
++++ b/nimble/host/mesh/src/cdb.c
+@@ -852,12 +852,18 @@
+ 
+ void bt_mesh_cdb_node_del(struct bt_mesh_cdb_node *node, bool store)
+ {
++	uint8_t i;
++
+ 	BT_DBG("Node addr 0x%04x store %u", node->addr, store);
+ 
+ 	if (IS_ENABLED(CONFIG_BT_SETTINGS) && store) {
+ 		update_cdb_node_settings(node, false);
+ 	}
+ 
++	for (i = 0; i < node->num_elem; i++) {
++		bt_mesh_rpl_clear_src(node->addr + i);
++	}
++
+ 	node->addr = BT_MESH_ADDR_UNASSIGNED;
+ 	memset(node->dev_key, 0, sizeof(node->dev_key));
+ }

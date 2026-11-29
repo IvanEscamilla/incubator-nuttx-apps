@@ -1,6 +1,6 @@
 --- a/nimble/host/mesh/src/pb_gatt.c
 +++ b/nimble/host/mesh/src/pb_gatt.c
-@@ -62,7 +62,7 @@
+@@ -67,7 +67,7 @@
  
  static void protocol_timeout(struct ble_npl_event *work)
  {
@@ -9,7 +9,7 @@
  		/* Already disconnected */
  		return;
  	}
-@@ -97,7 +97,10 @@
+@@ -102,7 +102,10 @@
  {
  	BT_DBG("conn %p", conn_handle);
  
@@ -21,7 +21,7 @@
  		return -EBUSY;
  	}
  
-@@ -140,7 +143,7 @@
+@@ -145,7 +148,7 @@
  static int buf_send(struct os_mbuf *buf, prov_bearer_send_complete_t cb,
  		    void *cb_data)
  {
@@ -30,7 +30,7 @@
  		return -ENOTCONN;
  	}
  
-@@ -159,6 +162,7 @@
+@@ -164,6 +167,7 @@
  
  void pb_gatt_init(void)
  {

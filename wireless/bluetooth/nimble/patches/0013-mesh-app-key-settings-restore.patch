@@ -1,0 +1,37 @@
+NimBLE: restore AppKey settings without a non-existent length argument
+
+The NuttX configuration dispatcher provides only the AppKey index path token,
+not argv[1].  Decode the complete stored app-key record instead, ignore delete
+notifications, and reject short decoded records before installing a key.
+
+diff -urN a/nimble/host/mesh/src/app_keys.c b/nimble/host/mesh/src/app_keys.c
+--- a/nimble/host/mesh/src/app_keys.c
++++ b/nimble/host/mesh/src/app_keys.c
+@@ -646,19 +646,23 @@
+ 	BT_DBG("argv[0] %s val %s", argv[0], val ? val : "(null)");
+ 
+ 	app_idx = strtol(argv[0], NULL, 16);
+-	len_rd = strtol(argv[1], NULL, 16);
+-
+-
+-	if (!len_rd) {
++	if (!val) {
+ 		return 0;
+ 	}
+ 
++	len_rd = sizeof(key);
++
+ 	err = settings_bytes_from_str(val, &key, &len_rd);
+ 	if (err) {
+ 		BT_ERR("Failed to decode value %s (err %d)", val, err);
+ 		return err;
+ 	}
+ 
++	if (len_rd != sizeof(key)) {
++		BT_ERR("Unexpected value length (%d != %zu)", len_rd, sizeof(key));
++		return -EINVAL;
++	}
++
+ 	err = bt_mesh_app_key_set(app_idx, key.net_idx, key.val[0],
+ 				  key.updated ? key.val[1] : NULL);
+ 	if (err) {
