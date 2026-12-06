@@ -1,0 +1,474 @@
+NimBLE: release provisioning PDUs and transport control scratch buffers
+
+PB-ADV copies outgoing provisioning PDUs; release each caller-owned msys
+buffer on success and every early return, for both provisioning roles.
+PB-GATT already copies flat segments to notification mbufs; ATT consumes
+those copies, never the caller PDU. Document the shared caller-owned bearer
+contract (buffer contents may change, lifetime ends at send return).
+prov.c has no PDU allocation or shared send-fail helper in this revision.
+Allocate unsegmented access SDUs
+only after control/replay/length checks. Release segmented control assembly
+and allocate control TX scratch only after argument validation.
+
+--- a/nimble/host/mesh/src/provisioner.c
++++ b/nimble/host/mesh/src/provisioner.c
+@@ -99,10 +99,13 @@
+ 
+ 	if (bt_mesh_prov_send(inv, NULL)) {
+ 		BT_ERR("Failed to send invite");
+-		return;
++		goto done;
+ 	}
+ 
+ 	bt_mesh_prov_link.expect = PROV_CAPABILITIES;
++
++done:
++	os_mbuf_free_chain(inv);
+ }
+ 
+ static void start_sent(int err, void *cb_data)
+@@ -148,7 +151,7 @@
+ 		BT_ERR("Invalid authentication method: 0x%02x; "
+ 		       "action: 0x%02x; size: 0x%02x", bt_mesh_prov_link.oob_method,
+ 		       bt_mesh_prov_link.oob_action, bt_mesh_prov_link.oob_size);
+-		return;
++		goto done;
+ 	}
+ 
+ 	SST_TRACE("transcript start_match=%u invite_match=%u",
+@@ -157,8 +160,11 @@
+ 		  bt_mesh_prov_link.conf_inputs.invite[0] == prov_device.attention_duration);
+ 	if (bt_mesh_prov_send(start, start_sent)) {
+ 		BT_ERR("Failed to send Provisioning Start");
+-		return;
+-	}
++		goto done;
++	}
++
++done:
++	os_mbuf_free_chain(start);
+ }
+ 
+ static bool prov_check_method(struct bt_mesh_dev_capabilities *caps)
+@@ -296,7 +302,7 @@
+ 	if (bt_mesh_prov_conf_salt(inputs, bt_mesh_prov_link.conf_salt)) {
+ 		BT_ERR("Unable to generate confirmation salt");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("ConfirmationSalt: %s", bt_hex(bt_mesh_prov_link.conf_salt, 16));
+@@ -305,7 +311,7 @@
+ 				  bt_mesh_prov_link.conf_salt, bt_mesh_prov_link.conf_key)) {
+ 		BT_ERR("Unable to generate confirmation key");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("ConfirmationKey: %s", bt_hex(bt_mesh_prov_link.conf_key, 16));
+@@ -313,7 +319,7 @@
+ 	if (bt_rand(bt_mesh_prov_link.rand, 16)) {
+ 		BT_ERR("Unable to generate random number");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("LocalRandom: %s", bt_hex(bt_mesh_prov_link.rand, 16));
+@@ -325,17 +331,20 @@
+ 			      bt_mesh_prov_link.conf)) {
+ 		BT_ERR("Unable to generate confirmation value");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	net_buf_simple_add_mem(cfm, bt_mesh_prov_link.conf, 16);
+ 
+ 	if (bt_mesh_prov_send(cfm, NULL)) {
+ 		BT_ERR("Failed to send Provisioning Confirm");
+-		return;
++		goto done;
+ 	}
+ 
+ 	bt_mesh_prov_link.expect = PROV_CONFIRM;
++
++done:
++	os_mbuf_free_chain(cfm);
+ }
+ 
+ static void public_key_sent(int err, void *cb_data)
+@@ -360,7 +369,7 @@
+ 	if (!key) {
+ 		BT_ERR("No public key available");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("Local Public Key: %s", bt_hex(key, BT_PUB_KEY_LEN));
+@@ -377,10 +386,13 @@
+ 
+ 	if (bt_mesh_prov_send(buf, public_key_sent)) {
+ 		BT_ERR("Failed to send Public Key");
+-		return;
++		goto done;
+ 	}
+ 
+ 	bt_mesh_prov_link.expect = PROV_PUB_KEY;
++
++done:
++	os_mbuf_free_chain(buf);
+ }
+ 
+ static void prov_dh_key_cb(const uint8_t dhkey[BT_DH_KEY_LEN])
+@@ -508,7 +520,7 @@
+ 	if (err) {
+ 		BT_ERR("Unable to generate session key");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("SessionKey: %s", bt_hex(session_key, 16));
+@@ -518,7 +530,7 @@
+ 	if (err) {
+ 		BT_ERR("Unable to generate session nonce");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("Nonce: %s", bt_hex(nonce, 13));
+@@ -528,7 +540,7 @@
+ 	if (err) {
+ 		BT_ERR("Unable to generate device key");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("DevKey: %s", bt_hex(prov_device.node->dev_key, 16));
+@@ -538,7 +550,7 @@
+ 		BT_ERR("No subnet with net_idx %u",
+ 		       prov_device.node->net_idx);
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ #else
+     sub = bt_mesh_subnet_get(prov_device.node->net_idx);
+@@ -546,7 +558,7 @@
+         BT_ERR("No subnet with net_idx %u",
+                 prov_device.node->net_idx);
+         prov_fail(PROV_ERR_UNEXP_ERR);
+-        return;
++        goto done;
+     }
+ #endif
+ 	bt_mesh_prov_buf_init(pdu, PROV_DATA);
+@@ -573,15 +585,18 @@
+ 	if (err) {
+ 		BT_ERR("Unable to encrypt provisioning data");
+ 		prov_fail(PROV_ERR_DECRYPT);
+-		return;
++		goto done;
+ 	}
+ 
+ 	if (bt_mesh_prov_send(pdu, NULL)) {
+ 		BT_ERR("Failed to send Provisioning Data");
+-		return;
++		goto done;
+ 	}
+ 
+ 	bt_mesh_prov_link.expect = PROV_COMPLETE;
++
++done:
++	os_mbuf_free_chain(pdu);
+ }
+ 
+ static void prov_complete(const uint8_t *data)
+@@ -618,10 +633,13 @@
+ 
+ 	if (bt_mesh_prov_send(rnd, NULL)) {
+ 		BT_ERR("Failed to send Provisioning Random");
+-		return;
++		goto done;
+ 	}
+ 
+ 	bt_mesh_prov_link.expect = PROV_RANDOM;
++
++done:
++	os_mbuf_free_chain(rnd);
+ }
+ 
+ static void prov_random(const uint8_t *data)
+--- a/nimble/host/mesh/src/transport.c
++++ b/nimble/host/mesh/src/transport.c
+@@ -955,7 +955,7 @@
+ static int trans_unseg(struct os_mbuf *buf, struct bt_mesh_net_rx *rx,
+ 		       uint64_t *seq_auth)
+ {
+-	struct os_mbuf *sdu = NET_BUF_SIMPLE(BT_MESH_SDU_UNSEG_MAX);
++	struct os_mbuf *sdu;
+ 	uint8_t hdr;
+ 
+ 	BT_DBG("AFK %u AID 0x%02x", AKF(buf->om_data), AID(buf->om_data));
+@@ -985,6 +985,8 @@
+ 	/* Adjust the length to not contain the MIC at the end */
+ 	buf->om_len -= APP_MIC_LEN(0);
+ 
++	/* Control and rejected packets do not need an access SDU. */
++	sdu = NET_BUF_SIMPLE(BT_MESH_SDU_UNSEG_MAX);
+ 	return sdu_recv(rx, hdr, 0, buf, sdu, NULL);
+ }
+ 
+@@ -1017,9 +1019,7 @@
+ 		     size_t data_len, const struct bt_mesh_send_cb *cb, void *cb_data)
+ {
+ 	int err;
+-	struct os_mbuf *buf = NET_BUF_SIMPLE(data_len);
+-
+-	net_buf_simple_init_with_data(buf, data, data_len);
++	struct os_mbuf *buf;
+ 
+ 	if (tx->ctx->send_ttl == BT_MESH_TTL_DEFAULT) {
+ 		tx->ctx->send_ttl = bt_mesh_default_ttl_get();
+@@ -1043,6 +1043,9 @@
+ 	BT_DBG("src 0x%04x dst 0x%04x ttl 0x%02x ctl 0x%02x", tx->src,
+ 	       tx->ctx->addr, tx->ctx->send_ttl, ctl_op);
+ 	BT_DBG("len %zu: %s", data_len, bt_hex(data, data_len));
++
++	buf = NET_BUF_SIMPLE(data_len);
++	net_buf_simple_init_with_data(buf, data, data_len);
+ 
+ 	if (tx->ctx->send_rel) {
+ 		err = send_seg(tx, buf, cb, cb_data, &ctl_op);
+@@ -1523,6 +1526,7 @@
+ 		struct os_mbuf *sdu = NET_BUF_SIMPLE(BT_MESH_RX_CTL_MAX);
+ 		seg_rx_assemble(rx, sdu, 0U);
+ 		err = ctl_recv(net_rx, *hdr, sdu, seq_auth);
++		os_mbuf_free_chain(sdu);
+ 	} else if (rx->len < 1 + APP_MIC_LEN(ASZMIC(hdr))) {
+ 		BT_ERR("Too short SDU + MIC");
+ 		err = -EINVAL;
+--- a/nimble/host/mesh/src/prov_device.c
++++ b/nimble/host/mesh/src/prov_device.c
+@@ -47,6 +47,7 @@
+ 	if (bt_mesh_prov_send(buf, NULL)) {
+ 		BT_ERR("Failed to send Provisioning Failed message");
+ 	}
++	os_mbuf_free_chain(buf);
+ }
+ 
+ static void prov_fail(uint8_t reason)
+@@ -104,10 +105,13 @@
+ 
+ 	if (bt_mesh_prov_send(buf, NULL)) {
+ 		BT_ERR("Failed to send capabilities");
+-		return;
++		goto done;
+ 	}
+ 
+ 	bt_mesh_prov_link.expect = PROV_START;
++
++done:
++	os_mbuf_free_chain(buf);
+ }
+ 
+ static void prov_start(const uint8_t *data)
+@@ -169,7 +173,7 @@
+ 	if (bt_mesh_prov_conf_salt(inputs, bt_mesh_prov_link.conf_salt)) {
+ 		BT_ERR("Unable to generate confirmation salt");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("ConfirmationSalt: %s", bt_hex(bt_mesh_prov_link.conf_salt, 16));
+@@ -178,7 +182,7 @@
+ 				  bt_mesh_prov_link.conf_key)) {
+ 		BT_ERR("Unable to generate confirmation key");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("ConfirmationKey: %s", bt_hex(bt_mesh_prov_link.conf_key, 16));
+@@ -186,7 +190,7 @@
+ 	if (bt_rand(bt_mesh_prov_link.rand, 16)) {
+ 		BT_ERR("Unable to generate random number");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("LocalRandom: %s", bt_hex(bt_mesh_prov_link.rand, 16));
+@@ -197,16 +201,18 @@
+ 			      bt_mesh_prov_link.auth, net_buf_simple_add(cfm, 16))) {
+ 		BT_ERR("Unable to generate confirmation value");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	if (bt_mesh_prov_send(cfm, NULL)) {
+ 		BT_ERR("Failed to send Provisioning Confirm");
+-		return;
++		goto done;
+ 	}
+ 
+ 	bt_mesh_prov_link.expect = PROV_RANDOM;
+ 
++done:
++	os_mbuf_free_chain(cfm);
+ }
+ 
+ static void send_input_complete(void)
+@@ -218,6 +224,7 @@
+ 		BT_ERR("Failed to send Provisioning Input Complete");
+ 	}
+ 	bt_mesh_prov_link.expect = PROV_CONFIRM;
++	os_mbuf_free_chain(buf);
+ }
+ 
+ static void public_key_sent(int err, void *cb_data)
+@@ -249,7 +256,7 @@
+ 	if (!key) {
+ 		BT_ERR("No public key available");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	bt_mesh_prov_buf_init(buf, PROV_PUB_KEY);
+@@ -265,10 +272,13 @@
+ 
+ 	if (bt_mesh_prov_send(buf, public_key_sent)) {
+ 		BT_ERR("Failed to send Public Key");
+-		return;
++		goto done;
+ 	}
+ 
+ 	start_auth();
++
++done:
++	os_mbuf_free_chain(buf);
+ }
+ 
+ static void dh_key_gen_complete(void)
+@@ -400,10 +410,13 @@
+ 
+ 	if (bt_mesh_prov_send(rnd, NULL)) {
+ 		BT_ERR("Failed to send Provisioning Random");
+-		return;
++		goto done;
+ 	}
+ 
+ 	bt_mesh_prov_link.expect = PROV_DATA;
++
++done:
++	os_mbuf_free_chain(rnd);
+ }
+ 
+ static void prov_random(const uint8_t *data)
+@@ -484,7 +497,7 @@
+ 	if (err) {
+ 		BT_ERR("Unable to generate session key");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("SessionKey: %s", bt_hex(session_key, 16));
+@@ -494,7 +507,7 @@
+ 	if (err) {
+ 		BT_ERR("Unable to generate session nonce");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("Nonce: %s", bt_hex(nonce, 13));
+@@ -503,7 +516,7 @@
+ 	if (err) {
+ 		BT_ERR("Unable to decrypt provisioning data");
+ 		prov_fail(PROV_ERR_DECRYPT);
+-		return;
++		goto done;
+ 	}
+ 
+ 	err = bt_mesh_dev_key(bt_mesh_prov_link.dhkey,
+@@ -511,7 +524,7 @@
+ 	if (err) {
+ 		BT_ERR("Unable to generate device key");
+ 		prov_fail(PROV_ERR_UNEXP_ERR);
+-		return;
++		goto done;
+ 	}
+ 
+ 	BT_DBG("DevKey: %s", bt_hex(dev_key, 16));
+@@ -527,7 +540,7 @@
+ 	bt_mesh_prov_buf_init(msg, PROV_COMPLETE);
+ 	if (bt_mesh_prov_send(msg, NULL)) {
+ 		BT_ERR("Failed to send Provisioning Complete");
+-		return;
++		goto done;
+ 	}
+ 
+ 	/* Ignore any further PDUs on this link */
+@@ -543,7 +556,7 @@
+ 	err = bt_mesh_provision(pdu, net_idx, flags, iv_index, addr, dev_key);
+ 	if (err) {
+ 		BT_ERR("Failed to provision (err %d)", err);
+-		return;
++		goto done;
+ 	}
+ 
+ 	/* After PB-GATT provisioning we should start advertising
+@@ -552,6 +565,9 @@
+ 	if (IS_ENABLED(CONFIG_BT_MESH_GATT_PROXY) && identity_enable) {
+ 		bt_mesh_proxy_identity_enable();
+ 	}
++
++done:
++	os_mbuf_free_chain(msg);
+ }
+ 
+ static void local_input_complete(void)
+--- a/nimble/host/mesh/src/prov_bearer.h
++++ b/nimble/host/mesh/src/prov_bearer.h
+@@ -64,6 +64,11 @@
+ 	 *
+ 	 *  @param buf     Payload buffer. Requires @ref
+ 	 *                 PROV_BEARER_BUF_HEADROOM bytes of headroom.
++	 *                 Caller retains ownership on success and error and must
++	 *                 free it after send returns. The bearer may modify it,
++	 *                 but retains no reference, even until the callback.
++	 *                 PB-ADV copies into advertising buffers; PB-GATT copies
++	 *                 flat segments into notification mbufs consumed by ATT.
+ 	 *  @param cb      Callback to call when sending is complete.
+ 	 *  @param cb_data Callback data.
+ 	 *
+--- a/nimble/host/mesh/src/prov.h
++++ b/nimble/host/mesh/src/prov.h
+@@ -140,6 +140,7 @@
+ extern struct bt_mesh_prov_link bt_mesh_prov_link;
+ extern const struct bt_mesh_prov *bt_mesh_prov;
+ 
++/* Both bearers borrow buf only until return; the caller must free it. */
+ static inline int bt_mesh_prov_send(struct os_mbuf *buf,
+ 				    prov_bearer_send_complete_t cb)
+ {
+--- a/nimble/host/mesh/src/pb_gatt_srv.c
++++ b/nimble/host/mesh/src/pb_gatt_srv.c
+@@ -402,6 +402,7 @@
+ 	int err = 0;
+ 
+ 	BT_DBG("%u bytes: %s", len, bt_hex(data, len));
++	/* Copy borrowed proxy bytes; notify_custom consumes only this copy. */
+ 	om = ble_hs_mbuf_from_flat(data, len);
+ 	assert(om);
+ 	err = ble_gatts_notify_custom(conn_handle, svc_handles.prov_data_out_h, om);
