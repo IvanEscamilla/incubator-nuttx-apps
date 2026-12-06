@@ -53,6 +53,16 @@ config NIMBLE_MESH
 	select NIMBLE_ROLE_OBSERVER
 	select NIMBLE_ROLE_BROADCASTER
 
+config SST_PAIRING_PROV_TRACE
+	bool "SmartSync pairing provisioning lifecycle trace (developer)"
+	default n
+	depends on NIMBLE_MESH
+	---help---
+		Log PB-ADV link/transaction/timer metadata and provisioner state to
+		syslog on hub and sensor diagnostic images. No payloads or secrets.
+		Use only in scratch .config files, never a tracked defconfig.
+		Requires NimBLE patch 0014 in the extracted source tree.
+
 config NIMBLE_MESH_CDB
 	bool "Mesh configuration database (provisioner)"
 	default n

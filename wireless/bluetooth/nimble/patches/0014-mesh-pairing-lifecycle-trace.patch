@@ -1,0 +1,449 @@
+--- a/nimble/host/mesh/src/pb_adv.c
++++ b/nimble/host/mesh/src/pb_adv.c
+@@ -19,6 +19,7 @@
+ #include "testing.h"
+ #include "net.h"
+ #include "prov.h"
++#include "sst_pairing_trace.h"
+ #include "adv.h"
+ #include "crypto.h"
+ #include "beacon.h"
+@@ -129,6 +130,11 @@
+ static struct os_mbuf *rx_buf;
+ static struct pb_adv link;
+ 
++#define SST_ADV(event) \
++	SST_TRACE("%s id=%08lx flags=%x tx=%02x rx=%02x seg=%02x", event, \
++		  (unsigned long)link.id, (unsigned int)atomic_get(link.flags), \
++		  link.tx.id, link.rx.id, link.rx.seg)
++
+ static void gen_prov_ack_send(uint8_t xact_id);
+ static void link_open(struct prov_rx *rx, struct os_mbuf *buf);
+ static void link_ack(struct prov_rx *rx, struct os_mbuf *buf);
+@@ -138,6 +144,7 @@
+ 
+ static void buf_sent(int err, void *user_data)
+ {
++	SST_ADV("adv-send-end");
+ 	BT_DBG("buf_send");
+ 
+ 	if (atomic_test_and_clear_bit(link.flags, ADV_LINK_CLOSING)) {
+@@ -208,12 +215,14 @@
+ 
+ static void reset_adv_link(void)
+ {
++	SST_ADV("reset-before");
+ 	BT_DBG("");
+ 	prov_clear_tx();
+ 
+ 	/* If this fails, the work handler will exit early on the LINK_ACTIVE
+ 	 * check.
+ 	 */
++	SST_ADV("protocol-stop");
+ 	(void)k_work_cancel_delayable(&link.prot_timer);
+ 
+ 	if (atomic_test_bit(link.flags, ADV_PROVISIONER)) {
+@@ -235,10 +244,13 @@
+ 	}
+ 	link.rx.buf = rx_buf;
+ 	net_buf_simple_reset(link.rx.buf);
++	SST_ADV("reset-after");
+ }
+ 
+ static void close_link(enum prov_bearer_link_status reason)
+ {
++	SST_TRACE("close-callback reason=%u", reason);
++	SST_ADV("close-before-reset");
+ 	const struct prov_bearer_cb *cb = link.cb;
+ 	void *cb_data = link.cb_data;
+ 
+@@ -281,6 +293,7 @@
+ 
+ static void prov_msg_recv(void)
+ {
++	SST_ADV("protocol-start/restart");
+ 	k_work_reschedule(&link.prot_timer, PROTOCOL_TIMEOUT);
+ 
+ 	if (!bt_mesh_fcs_check(link.rx.buf, link.rx.fcs)) {
+@@ -297,11 +310,14 @@
+ 		return;
+ 	}
+ 
++	SST_TRACE("rx-pdu type=%02x", link.rx.buf->om_data[0]);
++	SST_STATE("rx-dispatch");
+ 	link.cb->recv(&pb_adv, link.cb_data, link.rx.buf);
+ }
+ 
+ static void protocol_timeout(struct ble_npl_event *work)
+ {
++	SST_ADV("protocol-expiry");
+ 	if (!atomic_test_bit(link.flags, ADV_LINK_ACTIVE)) {
+ 		return;
+ 	}
+@@ -423,6 +439,7 @@
+ 
+ static void gen_prov_ack(struct prov_rx *rx, struct os_mbuf *buf)
+ {
++	SST_ADV("transaction-ack");
+ 	BT_DBG("len %u", buf->om_len);
+ 
+ 	if (!link.tx.buf[0]) {
+@@ -597,6 +614,7 @@
+ 
+ static void prov_retransmit(struct ble_npl_event *work)
+ {
++	SST_ADV("retransmit");
+ 	BT_DBG("");
+ 
+ 	if (!atomic_test_bit(link.flags, ADV_LINK_ACTIVE)) {
+@@ -639,6 +657,7 @@
+ 		return -ENOMEM;
+ 	}
+ 	prov_clear_tx();
++	SST_ADV("protocol-start/restart");
+ 	k_work_reschedule(&link.prot_timer, PROTOCOL_TIMEOUT);
+ 
+ 	link.tx.start = k_uptime_get();
+@@ -655,6 +674,7 @@
+ 	}
+ 
+ 	prov_clear_tx();
++	SST_ADV("protocol-start/restart");
+ 	k_work_reschedule(&link.prot_timer, PROTOCOL_TIMEOUT);
+ 
+ 	bt_mesh_adv_send(buf, &buf_sent_cb, NULL);
+@@ -669,6 +689,7 @@
+ 	uint8_t seg_len, seg_id;
+ 
+ 	prov_clear_tx();
++	SST_ADV("protocol-start/restart");
+ 	k_work_reschedule(&link.prot_timer, PROTOCOL_TIMEOUT);
+ 
+ 	start = adv_buf_create(RETRANSMITS_RELIABLE);
+@@ -677,6 +698,8 @@
+ 	}
+ 
+ 	link.tx.id = next_transaction_id(link.tx.id);
++	SST_TRACE("tx-pdu type=%02x", msg->om_data[0]);
++	SST_ADV("tx");
+ 	net_buf_add_be32(start, link.id);
+ 	net_buf_add_u8(start, link.tx.id);
+ 
+@@ -735,6 +758,7 @@
+ 
+ static void link_open(struct prov_rx *rx, struct os_mbuf *buf)
+ {
++	SST_ADV("link-open-rx");
+ 	int err;
+ 
+ 	BT_DBG("len %u", buf->om_len);
+@@ -777,6 +801,7 @@
+ 
+ static void link_ack(struct prov_rx *rx, struct os_mbuf *buf)
+ {
++	SST_ADV("link-ack");
+ 	BT_DBG("len %u", buf->om_len);
+ 
+ 	if (atomic_test_bit(link.flags, ADV_PROVISIONER)) {
+@@ -798,6 +823,8 @@
+ 		return;
+ 	}
+ 
++	SST_TRACE("link-close-rx reason=%u", buf->om_data[0]);
++	SST_ADV("link-close-rx");
+ 	close_link(net_buf_simple_pull_u8(buf));
+ }
+ 
+@@ -821,6 +848,9 @@
+ 	rx.link_id = net_buf_simple_pull_be32(buf);
+ 	rx.xact_id = net_buf_simple_pull_u8(buf);
+ 	rx.gpc = net_buf_simple_pull_u8(buf);
++	SST_TRACE("rx id=%08lx xact=%02x gpc=%02x",
++		  (unsigned long)rx.link_id, rx.xact_id, rx.gpc);
++	SST_ADV("rx-current");
+ 
+ 	if (atomic_test_bit(link.flags, ADV_LINK_ACTIVE) && link.id != rx.link_id) {
+ 		return;
+@@ -834,6 +864,8 @@
+ static int prov_link_open(const uint8_t uuid[16], int32_t timeout,
+ 			  const struct prov_bearer_cb *cb, void *cb_data)
+ {
++	SST_ADV("open-request");
++	SST_STATE("open-request");
+ 	int err;
+ 
+ 	BT_DBG("uuid %s", bt_hex(uuid, 16));
+@@ -850,7 +882,9 @@
+ 
+ 	atomic_set_bit(link.flags, ADV_PROVISIONER);
+ 
++	SST_ADV("open-before-id");
+ 	bt_rand(&link.id, sizeof(link.id));
++	SST_ADV("open-new-id");
+ 	link.tx.id = XACT_ID_MAX;
+ 	link.rx.id = XACT_ID_NVAL;
+ 	link.cb = cb;
+@@ -890,6 +924,8 @@
+ 
+ static void prov_link_close(enum prov_bearer_link_status status)
+ {
++	SST_TRACE("close-request reason=%u", status);
++	SST_ADV("close-request");
+ 	if (atomic_test_and_set_bit(link.flags, ADV_LINK_CLOSING)) {
+ 		return;
+ 	}
+--- a/nimble/host/mesh/src/prov.c
++++ b/nimble/host/mesh/src/prov.c
+@@ -22,6 +22,7 @@
+ #include "access.h"
+ #include "foundation.h"
+ #include "prov.h"
++#include "sst_pairing_trace.h"
+ #include "testing.h"
+ 
+ struct bt_mesh_prov_link bt_mesh_prov_link;
+@@ -55,10 +56,12 @@
+ 		bt_mesh_attention(NULL, 0);
+ 	}
+ 
++	SST_STATE("reset-before");
+ 	atomic_clear(bt_mesh_prov_link.flags);
+ 	(void)memset((uint8_t *)&bt_mesh_prov_link + offset, 0,
+ 		     sizeof(bt_mesh_prov_link) - offset);
+ 
++	SST_STATE("reset-after");
+ 	err = bt_pub_key_gen(&pub_key_cb);
+ 	if (err) {
+ 		BT_ERR("Failed to generate public key (%d)", err);
+@@ -364,6 +367,7 @@
+ 
+ static void prov_link_opened(const struct prov_bearer *bearer, void *cb_data)
+ {
++	SST_STATE("bearer-opened");
+ 	atomic_set_bit(bt_mesh_prov_link.flags, LINK_ACTIVE);
+ 
+ 	BT_ERR("bt_mesh_prov->link_open");
+@@ -386,6 +390,8 @@
+ static void prov_link_closed(const struct prov_bearer *bearer, void *cb_data,
+ 			     enum prov_bearer_link_status reason)
+ {
++	SST_TRACE("bearer-closed reason=%u", reason);
++	SST_STATE("bearer-closed");
+ 	if (bt_mesh_prov_link.role->link_closed) {
+ 		bt_mesh_prov_link.role->link_closed();
+ 	}
+--- a/nimble/host/mesh/src/provisioner.c
++++ b/nimble/host/mesh/src/provisioner.c
+@@ -23,6 +23,7 @@
+ #include "foundation.h"
+ #include "proxy.h"
+ #include "prov.h"
++#include "sst_pairing_trace.h"
+ #include "settings.h"
+ 
+ static struct {
+@@ -43,6 +44,7 @@
+ 
+ static int reset_state(void)
+ {
++	SST_STATE("reset_state");
+ #if MYNEWT_VAL(BLE_MESH_CDB)
+ 	if (prov_device.node != NULL) {
+ 		bt_mesh_cdb_node_del(prov_device.node, false);
+@@ -61,6 +63,7 @@
+ 
+ static void prov_fail(uint8_t reason)
+ {
++	SST_TRACE("local-failed reason=%u", reason);
+ 	/* According to Bluetooth Mesh Specification v1.0.1, Section 5.4.4, the
+ 	 * provisioner just closes the link when something fails, while the
+ 	 * provisionee sends the fail message, and waits for the provisioner to
+@@ -83,6 +86,7 @@
+ 
+ static void send_invite(void)
+ {
++	SST_STATE("send_invite");
+ 	struct os_mbuf *inv = PROV_BUF(PDU_LEN_INVITE);
+ 
+ 	BT_DBG("");
+@@ -103,6 +107,8 @@
+ 
+ static void start_sent(int err, void *cb_data)
+ {
++	SST_TRACE("start-acked err=%d", err);
++	SST_STATE("start-acked");
+ 	if (!bt_pub_key_get()) {
+ 		atomic_set_bit(bt_mesh_prov_link.flags, WAIT_PUB_KEY);
+ 		BT_WARN("Waiting for local public key");
+@@ -113,6 +119,7 @@
+ 
+ static void send_start(void)
+ {
++	SST_STATE("send_start");
+ 	BT_DBG("");
+ 	struct os_mbuf *start = PROV_BUF(PDU_LEN_START);
+ 
+@@ -146,6 +153,10 @@
+ 		return;
+ 	}
+ 
++	SST_TRACE("transcript start_match=%u invite_match=%u",
++		  memcmp(bt_mesh_prov_link.conf_inputs.start, &start->om_data[1],
++			 PDU_LEN_START) == 0,
++		  bt_mesh_prov_link.conf_inputs.invite[0] == prov_device.attention_duration);
+ 	if (bt_mesh_prov_send(start, start_sent)) {
+ 		BT_ERR("Failed to send Provisioning Start");
+ 		return;
+@@ -211,6 +222,7 @@
+ 
+ static void prov_capabilities(const uint8_t *data)
+ {
++	SST_STATE("prov_capabilities");
+ 	struct bt_mesh_dev_capabilities caps;
+ 
+ 	caps.elem_count = data[0];
+@@ -275,6 +287,7 @@
+ 
+ static void send_confirm(void)
+ {
++	SST_STATE("send_confirm");
+ 	struct os_mbuf *cfm = PROV_BUF(PDU_LEN_CONFIRM);
+ 	uint8_t *inputs = (uint8_t *)&bt_mesh_prov_link.conf_inputs;
+ 
+@@ -329,6 +342,7 @@
+ 
+ static void public_key_sent(int err, void *cb_data)
+ {
++	SST_TRACE("public-key-acked err=%d", err);
+ 	atomic_set_bit(bt_mesh_prov_link.flags, PUB_KEY_SENT);
+ 
+ 	if (atomic_test_bit(bt_mesh_prov_link.flags, OOB_PUB_KEY) &&
+@@ -340,6 +354,7 @@
+ 
+ static void send_pub_key(void)
+ {
++	SST_STATE("send_pub_key");
+ 	struct os_mbuf *buf = PROV_BUF(PDU_LEN_PUB_KEY);
+ 	const uint8_t *key;
+ 
+@@ -429,6 +444,7 @@
+ 
+ static void prov_pub_key(const uint8_t *data)
+ {
++	SST_STATE("prov_pub_key");
+ 	BT_DBG("Remote Public Key: %s", bt_hex(data, BT_PUB_KEY_LEN));
+ 
+ 	atomic_set_bit(bt_mesh_prov_link.flags, REMOTE_PUB_KEY);
+@@ -442,6 +458,8 @@
+ 
+ static void pub_key_ready(const uint8_t *pkey)
+ {
++	SST_TRACE("public-key-ready available=%u", pkey != NULL);
++	SST_STATE("public-key-ready");
+ 	if (!pkey) {
+ 		BT_WARN("Public key not available");
+ 		return;
+@@ -476,6 +494,7 @@
+ 
+ static void send_prov_data(void)
+ {
++	SST_STATE("send_prov_data");
+ 	struct os_mbuf *pdu = PROV_BUF(PDU_LEN_DATA);
+ #if MYNEWT_VAL(BLE_MESH_CDB)
+     struct bt_mesh_cdb_subnet *sub;
+@@ -569,6 +588,7 @@
+ 
+ static void prov_complete(const uint8_t *data)
+ {
++	SST_STATE("prov_complete");
+ 	struct bt_mesh_cdb_node *node = prov_device.node;
+ 
+ 	BT_DBG("key %s, net_idx %u, num_elem %u, addr 0x%04x",
+@@ -592,6 +612,7 @@
+ 
+ static void send_random(void)
+ {
++	SST_STATE("send_random");
+ 	struct os_mbuf *rnd = PROV_BUF(PDU_LEN_RANDOM);
+ 
+ 	bt_mesh_prov_buf_init(rnd, PROV_RANDOM);
+@@ -607,6 +628,7 @@
+ 
+ static void prov_random(const uint8_t *data)
+ {
++	SST_STATE("prov_random");
+ 	uint8_t conf_verify[16];
+ 
+ 	BT_DBG("Remote Random: %s", bt_hex(data, 16));
+@@ -645,6 +667,7 @@
+ 
+ static void prov_confirm(const uint8_t *data)
+ {
++	SST_STATE("prov_confirm");
+ 	BT_DBG("Remote Confirm: %s", bt_hex(data, 16));
+ 
+ 	if (!memcmp(data, bt_mesh_prov_link.conf, 16)) {
+@@ -660,6 +683,8 @@
+ 
+ static void prov_failed(const uint8_t *data)
+ {
++	SST_STATE("prov_failed");
++	SST_TRACE("remote-failed reason=%u", data[0]);
+ 	BT_WARN("Error: 0x%02x", data[0]);
+ 	reset_state();
+ }
+@@ -699,6 +724,7 @@
+ 
+ static void prov_set_method(uint8_t method, uint8_t action, uint8_t size)
+ {
++	SST_TRACE("auth method=%u action=%u size=%u", method, action, size);
+ 	bt_mesh_prov_link.oob_method = method;
+ 	bt_mesh_prov_link.oob_action = action;
+ 	bt_mesh_prov_link.oob_size = size;
+--- a/nimble/host/mesh/src/prov_device.c
++++ b/nimble/host/mesh/src/prov_device.c
+@@ -21,6 +21,7 @@
+ #include "foundation.h"
+ #include "proxy.h"
+ #include "prov.h"
++#include "sst_pairing_trace.h"
+ #include "settings.h"
+ #include "pb_gatt_srv.h"
+ 
+@@ -50,6 +51,8 @@
+ 
+ static void prov_fail(uint8_t reason)
+ {
++	SST_TRACE("device-failed reason=%u", reason);
++	SST_STATE("device-failed");
+ 	/* According to Bluetooth Mesh Specification v1.0.1, Section 5.4.4, the
+ 	 * provisioner just closes the link when something fails, while the
+ 	 * provisionee sends the fail message, and waits for the provisioner to
+--- /dev/null
++++ b/nimble/host/mesh/src/sst_pairing_trace.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#ifndef SST_PAIRING_TRACE_H
++#define SST_PAIRING_TRACE_H
++
++#ifdef __NuttX__
++#include <nuttx/config.h>
++#endif
++
++#ifdef CONFIG_SST_PAIRING_PROV_TRACE
++#include <syslog.h>
++/* Metadata only: never log PDU payloads, keys, random or auth values. */
++#define SST_TRACE(fmt, ...) \
++	syslog(LOG_INFO, "sst-prov %lld %s " fmt "\n", \
++	       (long long)k_uptime_get(), __func__, ##__VA_ARGS__)
++#define SST_STATE(event) \
++	SST_TRACE("%s flags=%x expect=%02x role=%p bearer=%p", event, \
++		  (unsigned int)atomic_get(bt_mesh_prov_link.flags), \
++		  bt_mesh_prov_link.expect, (void *)bt_mesh_prov_link.role, \
++		  (void *)bt_mesh_prov_link.bearer)
++#else
++#define SST_TRACE(...) do { } while (0)
++#define SST_STATE(...) do { } while (0)
++#endif
++
++#endif

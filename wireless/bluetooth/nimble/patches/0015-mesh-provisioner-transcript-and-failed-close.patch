@@ -1,0 +1,40 @@
+NimBLE: fix provisioner confirmation inputs and remote failure teardown
+
+Copy Start only after all five fields have been appended, and keep the Invite
+input recorded by send_invite. On remote Failed, retain the original reason
+in BT_WARN and the lifecycle trace, then close the bearer normally so reset
+runs in the close callback after bearer teardown.
+
+Matches Zephyr main subsys/bluetooth/mesh/provisioner.c send_start/prov_failed:
+https://github.com/zephyrproject-rtos/zephyr/blob/main/subsys/bluetooth/mesh/provisioner.c
+Compared 2026-12-06; no original upstream fix commit identified.
+
+--- a/nimble/host/mesh/src/provisioner.c
++++ b/nimble/host/mesh/src/provisioner.c
+@@ -128,8 +128,6 @@
+ 	bt_mesh_prov_buf_init(start, PROV_START);
+ 	net_buf_simple_add_u8(start, PROV_ALG_P256);
+ 
+-	memcpy(bt_mesh_prov_link.conf_inputs.start, &start->om_data[1], PDU_LEN_START);
+-
+ 	if (atomic_test_bit(bt_mesh_prov_link.flags, REMOTE_PUB_KEY) && oob_pub_key) {
+ 		net_buf_simple_add_u8(start, PUB_KEY_OOB);
+ 		atomic_set_bit(bt_mesh_prov_link.flags, OOB_PUB_KEY);
+@@ -143,7 +141,7 @@
+ 
+ 	net_buf_simple_add_u8(start, bt_mesh_prov_link.oob_size);
+ 
+-	memcpy(bt_mesh_prov_link.conf_inputs.invite, &start->om_data[1], PDU_LEN_INVITE);
++	memcpy(bt_mesh_prov_link.conf_inputs.start, &start->om_data[1], PDU_LEN_START);
+ 
+ 	if (bt_mesh_prov_auth(true, bt_mesh_prov_link.oob_method,
+ 			      bt_mesh_prov_link.oob_action, bt_mesh_prov_link.oob_size) < 0) {
+@@ -686,7 +684,7 @@
+ 	SST_STATE("prov_failed");
+ 	SST_TRACE("remote-failed reason=%u", data[0]);
+ 	BT_WARN("Error: 0x%02x", data[0]);
+-	reset_state();
++	prov_link_close(PROV_BEARER_LINK_STATUS_FAIL);
+ }
+ 
+ static void local_input_complete(void)
