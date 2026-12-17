@@ -251,6 +251,15 @@ endmenu # "NimBLE BLE security manager settings"
 
 menu "NimBLE memory configuration"
 
+config NIMBLE_MSYS_EXTMEM
+	bool "Put host MSYS payload pools in external RAM"
+	default n
+	depends on ARCH_CHIP_ESP32S3 && XTENSA_EXTMEM_BSS && ESP32S3_SPIRAM
+	---help---
+		Move only the host mbuf payload pools to PSRAM BSS. The socket
+		transport copies them; they are not controller DMA/ISR buffers.
+		Pool metadata and controller allocations remain internal.
+
 config NIMBLE_MSYS_1_BLOCK_COUNT
 	int "NimBLE MSYS_1 block count"
 	default 80 if NIMBLE_MESH

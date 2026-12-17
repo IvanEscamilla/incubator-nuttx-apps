@@ -50,6 +50,12 @@ CFLAGS += ${DEFINE_PREFIX}unix
 mbedtls/library/bignum.c_CFLAGS += -fno-lto
 mbedtls/library/ctr_drbg.c_CFLAGS += -Wno-array-bounds
 
+# The uplink owns the sole 3.6.2 TLS ABI in this image. Identity 2.7.8 is
+# namespaced separately. Apply the same configuration to every library object.
+ifeq ($(CONFIG_SST_UPLINK_TLS),y)
+CFLAGS += -DMBEDTLS_CONFIG_FILE=\"$(APPDIR)/external/sst_uplink/uplink_mbedtls_config.h\"
+endif
+
 # Build break on Assemble compiler if -fno-omit-frame-pointer and -O3 enabled at same time
 # {standard input}: Assembler messages:
 # {standard input}:2560: Error: branch out of range
