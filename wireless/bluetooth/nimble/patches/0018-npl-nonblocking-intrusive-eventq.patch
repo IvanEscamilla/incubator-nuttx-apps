@@ -1,0 +1,310 @@
+NimBLE/NuttX: use intrusive event queues instead of blocking message sends
+
+A full POSIX MQ can block an event producer while it owns the host mutex;
+the consumer then waits for that mutex instead of draining the queue. Use
+existing event objects as the queue nodes, protected by NuttX critical
+sections and a signaling semaphore. No allocation, dropped event or producer
+wait is introduced. Removal unlinks the exact queue owner; a token already
+reserved by a consumer cannot resurrect the event on its old queue.
+
+--- a/porting/npl/nuttx/include/nimble/os_types.h
++++ b/porting/npl/nuttx/include/nimble/os_types.h
+@@ -40,14 +40,21 @@
+ typedef int ble_npl_stack_t;
+ 
+ 
++struct ble_npl_eventq;
++
+ struct ble_npl_event {
+     uint8_t                 ev_queued;
++    struct ble_npl_event    *ev_next;
++    struct ble_npl_eventq   *ev_owner;
+     ble_npl_event_fn       *ev_cb;
+     void                   *ev_arg;
+ };
+ 
+ struct ble_npl_eventq {
+-    mqd_t                  mq;
++    struct ble_npl_event   *head;
++    struct ble_npl_event   *tail;
++    sem_t                   wake;
++    bool                    inited;
+ };
+ 
+ struct ble_npl_callout {
+--- a/porting/npl/nuttx/src/os_eventq.c
++++ b/porting/npl/nuttx/src/os_eventq.c
+@@ -18,6 +18,8 @@
+  */
+ 
+ #include <nuttx/config.h>
++#include <nuttx/irq.h>
++#include <errno.h>
+ #include <assert.h>
+ #include <stdint.h>
+ #include <string.h>
+@@ -27,12 +29,10 @@
+ 
+ #include "nimble/nimble_npl.h"
+ 
+-static struct ble_npl_eventq dflt_evq =
+-{
+-  .mq = (mqd_t)-1
+-};
+-
+-int qnum = 0;
++/* The queue owns no allocations: links live in existing event objects. A
++ * producer must never wait for its consumer, which may need a host mutex
++ * held by that producer. Critical sections protect links, not callbacks. */
++static struct ble_npl_eventq dflt_evq;
+ 
+ struct ble_npl_eventq *
+ ble_npl_eventq_dflt_get(void)
+@@ -43,96 +43,132 @@
+ void
+ ble_npl_eventq_init(struct ble_npl_eventq *evq)
+ {
+-    char path[PATH_MAX];
+-    struct mq_attr attr;
+-    attr.mq_maxmsg = 16;
+-    attr.mq_msgsize = sizeof(struct ble_npl_event*);
+-    attr.mq_flags = 0;
+-
+-    qnum++;
+-    sprintf(path, "/nimbleq%i", qnum);
+-    evq->mq = mq_open(path, O_CREAT | O_RDWR, 0, &attr);
+-    DEBUGASSERT((intptr_t)evq->mq >= 0);
++    evq->head = NULL;
++    evq->tail = NULL;
++    evq->inited = false;
++    int ret = sem_init(&evq->wake, 0, 0);
++    DEBUGASSERT(ret == 0);
++    if (ret != 0)
++    {
++        return;
++    }
++    ret = sem_setprotocol(&evq->wake, SEM_PRIO_NONE);
++    DEBUGASSERT(ret == 0);
++    evq->inited = ret == 0;
+ }
+ 
+ bool
+ ble_npl_eventq_is_empty(struct ble_npl_eventq *evq)
+ {
+-    struct mq_attr attr;
+-    mq_getattr(evq->mq, &attr);
+-
+-    return (attr.mq_curmsgs == 0);
++    irqstate_t flags = enter_critical_section();
++    bool empty = evq->head == NULL;
++    leave_critical_section(flags);
++    return empty;
+ }
+ 
+ int
+ ble_npl_eventq_inited(const struct ble_npl_eventq *evq)
+ {
+-    return (evq->mq != ((mqd_t)-1));
++    return evq->inited;
+ }
+ 
+ void
+ ble_npl_eventq_put(struct ble_npl_eventq *evq, struct ble_npl_event *ev)
+ {
+-    int ret;
+-
+-    if (ev->ev_queued)
+-      {
+-        return;
+-      }
+-
+-    ev->ev_queued = 1;
+-    ret = mq_send(evq->mq, (const char*)&ev, sizeof(ev), 0);
+-
+-    DEBUGASSERT(ret == 0);
+-    UNUSED(ret);
++    DEBUGASSERT(evq->inited);
++    irqstate_t flags = enter_critical_section();
++    if (!ev->ev_queued)
++    {
++        ev->ev_queued = 1;
++        ev->ev_owner = evq;
++        ev->ev_next = NULL;
++        if (evq->tail != NULL)
++        {
++            evq->tail->ev_next = ev;
++        }
++        else
++        {
++            evq->head = ev;
++        }
++        evq->tail = ev;
++        int ret = sem_post(&evq->wake);
++        DEBUGASSERT(ret == 0);
++        UNUSED(ret);
++    }
++    leave_critical_section(flags);
+ }
+ 
+ struct ble_npl_event *
+-ble_npl_eventq_get(struct ble_npl_eventq *evq,
+-                   ble_npl_time_t tmo)
+-{
+-    struct ble_npl_event *ev = NULL;
+-
+-    if (tmo == BLE_NPL_TIME_FOREVER)
+-      {
++ble_npl_eventq_get(struct ble_npl_eventq *evq, ble_npl_time_t tmo)
++{
++    struct timespec deadline;
++    if (tmo != 0 && tmo != BLE_NPL_TIME_FOREVER)
++    {
++        struct timespec now, delay;
++        if (clock_gettime(CLOCK_REALTIME, &now) != 0)
++        {
++            return NULL;
++        }
++        delay.tv_sec = tmo / MSEC_PER_SEC;
++        delay.tv_nsec = (tmo % MSEC_PER_SEC) * NSEC_PER_MSEC;
++        clock_timespec_add(&now, &delay, &deadline);
++    }
++    for (;;)
++    {
++        int ret;
+         do
+-          {
+-            mq_receive(evq->mq, (char*)&ev, sizeof(ev), NULL);
+-          } while (ev && ev->ev_queued == 0);
+-      }
+-    else
+-      {
+-        struct timespec now, d, t;
+-
+-        clock_gettime(CLOCK_REALTIME, &now);
+-
+-        /* The timeout is in milliseconds (ticks are 1 ms in this port). */
+-        d.tv_sec = tmo / MSEC_PER_SEC;
+-        d.tv_nsec = (tmo % MSEC_PER_SEC) * NSEC_PER_MSEC;
+-        clock_timespec_add(&now, &d, &t);
+-
+-        do
+-          {
+-            mq_timedreceive(evq->mq, (char*)&ev, sizeof(ev), NULL, &t);
+-          } while (ev && ev->ev_queued == 0);
+-      }
+-
+-    if (ev) {
+-        ev->ev_queued = 0;
+-    }
+-
+-    return ev;
++        {
++            if (tmo == BLE_NPL_TIME_FOREVER)
++            {
++                ret = sem_wait(&evq->wake);
++            }
++            else if (tmo == 0)
++            {
++                ret = sem_trywait(&evq->wake);
++            }
++            else
++            {
++                ret = sem_timedwait(&evq->wake, &deadline);
++            }
++        }
++        while (ret != 0 && errno == EINTR);
++        if (ret != 0)
++        {
++            return NULL;
++        }
++        irqstate_t flags = enter_critical_section();
++        struct ble_npl_event *ev = evq->head;
++        if (ev != NULL)
++        {
++            evq->head = ev->ev_next;
++            if (evq->head == NULL)
++            {
++                evq->tail = NULL;
++            }
++            ev->ev_next = NULL;
++            ev->ev_owner = NULL;
++            ev->ev_queued = 0;
++        }
++        leave_critical_section(flags);
++        if (ev != NULL)
++        {
++            return ev;
++        }
++        /* Removal may win after this consumer reserves a semaphore token.
++         * Keep the original deadline; never deliver a removed event. */
++    }
+ }
+ 
+ void
+ ble_npl_eventq_run(struct ble_npl_eventq *evq)
+ {
+-    struct ble_npl_event *ev;
+-
+-    ev = ble_npl_eventq_get(evq, BLE_NPL_TIME_FOREVER);
+-    ble_npl_event_run(ev);
+-}
+-
++    struct ble_npl_event *ev =
++        ble_npl_eventq_get(evq, BLE_NPL_TIME_FOREVER);
++    if (ev != NULL)
++    {
++        ble_npl_event_run(ev);
++    }
++}
+ 
+ // ========================================================================
+ //                         Event Implementation
+@@ -150,7 +186,10 @@
+ bool
+ ble_npl_event_is_queued(struct ble_npl_event *ev)
+ {
+-    return ev->ev_queued;
++    irqstate_t flags = enter_critical_section();
++    bool queued = ev->ev_queued != 0;
++    leave_critical_section(flags);
++    return queued;
+ }
+ 
+ void *
+@@ -176,8 +215,31 @@
+ void
+ ble_npl_eventq_remove(struct ble_npl_eventq *evq, struct ble_npl_event *ev)
+ {
+-    /* we simply mark the event as unqueued. we will ignore these elements
+-     * when receiving from the queue */
+-
+-    ev->ev_queued = 0;
+-}
++    irqstate_t flags = enter_critical_section();
++    if (ev->ev_queued && ev->ev_owner == evq)
++    {
++        struct ble_npl_event *previous = NULL;
++        struct ble_npl_event **next = &evq->head;
++        while (*next != NULL && *next != ev)
++        {
++            previous = *next;
++            next = &previous->ev_next;
++        }
++        DEBUGASSERT(*next == ev);
++        if (*next != NULL)
++        {
++            *next = ev->ev_next;
++            if (evq->tail == ev)
++            {
++                evq->tail = previous;
++            }
++            ev->ev_next = NULL;
++            ev->ev_owner = NULL;
++            ev->ev_queued = 0;
++            /* A consumer may already own this event's token. In that case
++             * get() observes an empty list and waits to the same deadline. */
++            (void)sem_trywait(&evq->wake);
++        }
++    }
++    leave_critical_section(flags);
++}

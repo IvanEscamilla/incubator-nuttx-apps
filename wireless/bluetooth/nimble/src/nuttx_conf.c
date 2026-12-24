@@ -89,6 +89,22 @@ static struct conf_pending g_queue[NUTTX_CONF_QUEUE_MAX];
 static size_t g_queue_count;
 static bool g_frozen;
 static bool g_writer_started;
+static bool g_writing;
+static unsigned int g_writes;
+static int g_write_error;
+
+/* Public counters only: never expose names or stored values. */
+
+void nuttx_conf_diagnostics(unsigned int *queued, bool *active,
+                            unsigned int *completed, int *error)
+{
+  pthread_mutex_lock(&g_save_lock);
+  *queued = g_queue_count;
+  *active = g_writing;
+  *completed = g_writes;
+  *error = g_write_error;
+  pthread_mutex_unlock(&g_save_lock);
+}
 
 /****************************************************************************
  * Private Functions
@@ -424,6 +440,7 @@ static void *conf_writer(void *arg)
       memcpy(batch, g_queue, sizeof(*batch) * count);
       memset(g_queue, 0, sizeof(g_queue));
       g_queue_count = 0;
+      g_writing = count > 0;
       pthread_cond_broadcast(&g_space_cond);
       pthread_mutex_unlock(&g_save_lock);
 
@@ -441,6 +458,12 @@ static void *conf_writer(void *arg)
             {
               conf_pending_free(&batch[--count]);
             }
+
+          pthread_mutex_lock(&g_save_lock);
+          g_writing = false;
+          g_writes++;
+          g_write_error = rc;
+          pthread_mutex_unlock(&g_save_lock);
         }
 
       pthread_mutex_unlock(&g_file_lock);
