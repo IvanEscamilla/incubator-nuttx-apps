@@ -9,6 +9,8 @@
 #include <config/config.h>
 
 #include <errno.h>
+#include <stdint.h>
+#include <time.h>
 #include <stdbool.h>
 #include <pthread.h>
 #include <sched.h>
@@ -77,6 +79,7 @@ int conf_register(struct conf_handler *handler)
 
 struct conf_pending
 {
+  uint32_t seq;
   char *name;
   char *value;            /* NULL or empty: delete the record */
 };
@@ -85,15 +88,90 @@ static pthread_mutex_t g_save_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_save_cond = PTHREAD_COND_INITIALIZER;  /* work */
 static pthread_cond_t g_space_cond = PTHREAD_COND_INITIALIZER; /* room */
 static pthread_mutex_t g_file_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct conf_pending g_queue[NUTTX_CONF_QUEUE_MAX];
+static struct conf_pending *g_queue;
 static size_t g_queue_count;
 static bool g_frozen;
 static bool g_writer_started;
 static bool g_writing;
 static unsigned int g_writes;
 static int g_write_error;
+static int g_first_error;
+static unsigned int g_failed;
+static unsigned int g_retries;
+static size_t g_active_count;
+static uint32_t g_submitted_seq;
+static uint32_t g_durable_seq;
 
-/* Public counters only: never expose names or stored values. */
+/* Serial comparisons require fewer than 2^31 outstanding submissions. */
+
+static bool conf_seq_done(uint32_t seq)
+{
+  return (int32_t)(g_durable_seq - seq) >= 0;
+}
+
+uint32_t nuttx_conf_last_seq(void)
+{
+  uint32_t seq;
+
+  pthread_mutex_lock(&g_save_lock);
+  seq = g_submitted_seq;
+  pthread_mutex_unlock(&g_save_lock);
+  return seq;
+}
+
+/* Worker tasks only: never wait from the NimBLE host. A freeze cancels even
+ * an already durable request because the settings are being discarded.
+ */
+
+int nuttx_conf_wait_seq(uint32_t seq, unsigned int timeout_ms)
+{
+  struct timespec until;
+  int rc = 0;
+
+  clock_gettime(CLOCK_REALTIME, &until);
+  until.tv_sec += timeout_ms / 1000;
+  until.tv_nsec += (long)(timeout_ms % 1000) * 1000000;
+  if (until.tv_nsec >= 1000000000)
+    {
+      until.tv_sec++;
+      until.tv_nsec -= 1000000000;
+    }
+
+  pthread_mutex_lock(&g_save_lock);
+  while (!g_frozen && !conf_seq_done(seq) && rc == 0)
+    {
+      rc = pthread_cond_timedwait(&g_space_cond, &g_save_lock, &until);
+    }
+
+  rc = g_frozen ? -ECANCELED : conf_seq_done(seq) ? 0 : -rc;
+  pthread_mutex_unlock(&g_save_lock);
+  return rc;
+}
+
+void nuttx_conf_diagnostics_extended(unsigned int *queued, bool *active,
+                                    unsigned int *completed,
+                                    unsigned int *failed,
+                                    unsigned int *retries, int *first_error,
+                                    int *last_error, uint32_t *submitted,
+                                    uint32_t *durable)
+{
+  pthread_mutex_lock(&g_save_lock);
+  *queued = g_queue_count;
+  *active = g_writing;
+  *completed = g_writes;
+  *failed = g_failed;
+  *retries = g_retries;
+  *first_error = g_first_error;
+  *last_error = g_write_error;
+  *submitted = g_submitted_seq;
+  *durable = g_durable_seq;
+  pthread_mutex_unlock(&g_save_lock);
+}
+
+/* Public counters only: never expose names or stored values. The legacy
+ * error is sticky; extended diagnostics also expose the last batch result.
+ * Completed counts successful batches; retries count attempts after failure.
+ */
 
 void nuttx_conf_diagnostics(unsigned int *queued, bool *active,
                             unsigned int *completed, int *error)
@@ -102,7 +180,7 @@ void nuttx_conf_diagnostics(unsigned int *queued, bool *active,
   *queued = g_queue_count;
   *active = g_writing;
   *completed = g_writes;
-  *error = g_write_error;
+  *error = g_first_error;
   pthread_mutex_unlock(&g_save_lock);
 }
 
@@ -149,6 +227,7 @@ void nuttx_conf_freeze(void)
 
   g_queue_count = 0;
   pthread_cond_broadcast(&g_space_cond);
+  pthread_cond_broadcast(&g_save_cond);
   pthread_mutex_unlock(&g_save_lock);
   pthread_mutex_unlock(&g_file_lock);
 }
@@ -160,14 +239,12 @@ void nuttx_conf_freeze(void)
 static void conf_flush(void)
 {
   pthread_mutex_lock(&g_save_lock);
-  while (g_queue_count > 0 && !g_frozen)
+  while ((g_queue_count > 0 || g_writing) && !g_frozen)
     {
       pthread_cond_wait(&g_space_cond, &g_save_lock);
     }
 
   pthread_mutex_unlock(&g_save_lock);
-  pthread_mutex_lock(&g_file_lock);
-  pthread_mutex_unlock(&g_file_lock);
 }
 
 /* A handler is selected by prefix: ch_name "bt_mesh/Net" matches the record
@@ -331,15 +408,24 @@ static int conf_write_batch(struct conf_pending *batch, size_t count,
     }
 
   old = fopen(g_path, "r");
+  if (old == NULL && errno != ENOENT)
+    {
+      rc = -errno;
+      unlink(tmp);
+      return rc;
+    }
+
   out = fopen(tmp, "w");
   if (out == NULL)
     {
+      rc = -errno;
       if (old != NULL)
         {
           fclose(old);
         }
 
-      return -errno;
+      unlink(tmp);
+      return rc;
     }
 
   while (old != NULL && fgets(line, NUTTX_CONF_LINE_MAX, old) != NULL)
@@ -373,7 +459,15 @@ static int conf_write_batch(struct conf_pending *batch, size_t count,
 
   if (old != NULL)
     {
-      fclose(old);
+      if (ferror(old) && rc == 0)
+        {
+          rc = -EIO;
+        }
+
+      if (fclose(old) != 0 && rc == 0)
+        {
+          rc = -errno;
+        }
     }
 
   for (i = 0; rc == 0 && i < count; i++)
@@ -385,15 +479,37 @@ static int conf_write_batch(struct conf_pending *batch, size_t count,
         }
     }
 
-  if (fflush(out) != 0 || (fd = fileno(out)) < 0 || fsync(fd) != 0)
+  if (rc == 0 && fflush(out) != 0)
     {
       rc = -errno;
     }
 
-  fclose(out);
+  if (rc == 0)
+    {
+      fd = fileno(out);
+      if (fd < 0)
+        {
+          rc = -errno;
+        }
+      else if (fsync(fd) != 0)
+        {
+          rc = -errno;
+        }
+    }
+
+  if (fclose(out) != 0 && rc == 0)
+    {
+      rc = -errno;
+    }
+
   if (rc == 0 && rename(tmp, g_path) != 0)
     {
       rc = -errno;
+    }
+
+  if (rc != 0)
+    {
+      unlink(tmp);
     }
 
   return rc;
@@ -409,17 +525,12 @@ static void *conf_writer(void *arg)
   char *buf;
   size_t count;
   int rc;
+  unsigned int failures = 0;
+  uint32_t cutoff;
 
   (void)arg;
-  batch = malloc(sizeof(*batch) * NUTTX_CONF_QUEUE_MAX);
-  buf = malloc(2 * NUTTX_CONF_LINE_MAX);
-  if (batch == NULL || buf == NULL)
-    {
-      syslog(LOG_ERR, "conf: writer out of memory\n");
-      free(batch);
-      free(buf);
-      return NULL;
-    }
+  batch = g_queue + NUTTX_CONF_QUEUE_MAX;
+  buf = (char *)(batch + NUTTX_CONF_QUEUE_MAX);
 
   for (; ; )
     {
@@ -438,9 +549,21 @@ static void *conf_writer(void *arg)
       pthread_mutex_lock(&g_save_lock);
       count = g_queue_count;
       memcpy(batch, g_queue, sizeof(*batch) * count);
-      memset(g_queue, 0, sizeof(g_queue));
+      memset(g_queue, 0, sizeof(*g_queue) * NUTTX_CONF_QUEUE_MAX);
+      /* This snapshot contains every outstanding sequence through cutoff,
+       * either directly or coalesced into a later value for the same key.
+       * Failure merges the entire snapshot back before another is taken.
+       */
+
+      cutoff = g_submitted_seq;
+      g_active_count = count;
       g_queue_count = 0;
       g_writing = count > 0;
+      if (count > 0 && failures != 0)
+        {
+          g_retries++;
+        }
+
       pthread_cond_broadcast(&g_space_cond);
       pthread_mutex_unlock(&g_save_lock);
 
@@ -454,19 +577,69 @@ static void *conf_writer(void *arg)
                      count, rc);
             }
 
-          while (count > 0)
+          pthread_mutex_lock(&g_save_lock);
+          g_active_count = 0;
+          g_writing = false;
+          g_write_error = rc;
+          if (rc == 0)
             {
-              conf_pending_free(&batch[--count]);
+              g_writes++;
+              g_durable_seq = cutoff;
+              failures = 0;
+            }
+          else
+            {
+              g_failed++;
+              if (g_first_error == 0)
+                {
+                  g_first_error = rc;
+                }
+
+              if (failures < 3)
+                {
+                  failures++;
+                }
             }
 
-          pthread_mutex_lock(&g_save_lock);
-          g_writing = false;
-          g_writes++;
-          g_write_error = rc;
+          /* queued + active <= MAX at all times. Each failed entry owns
+           * a reserved slot: merge-back never waits for producer space.
+           * Queued duplicates are newer and win, including deletions.
+           */
+
+          while (count > 0)
+            {
+              struct conf_pending *p = &batch[--count];
+              size_t i;
+
+              for (i = 0; i < g_queue_count; i++)
+                {
+                  if (strcmp(p->name, g_queue[i].name) == 0)
+                    {
+                      break;
+                    }
+                }
+
+              if (rc != 0 && !g_frozen && i == g_queue_count)
+                {
+                  g_queue[g_queue_count++] = *p;
+                }
+              else
+                {
+                  conf_pending_free(p);
+                }
+            }
+
+          pthread_cond_broadcast(&g_space_cond);
           pthread_mutex_unlock(&g_save_lock);
         }
 
       pthread_mutex_unlock(&g_file_lock);
+      if (failures != 0)
+        {
+          /* No locks during backoff; freeze wakes durability waiters. */
+
+          usleep(failures == 1 ? 50000 : failures == 2 ? 200000 : 1000000);
+        }
     }
 
   return NULL;
@@ -479,6 +652,13 @@ static int conf_start_writer(void)
   pthread_t tid;
   int rc;
 
+  g_queue = calloc(1, 2 * NUTTX_CONF_QUEUE_MAX * sizeof(*g_queue) +
+                      2 * NUTTX_CONF_LINE_MAX);
+  if (g_queue == NULL)
+    {
+      return -ENOMEM;
+    }
+
   pthread_attr_init(&attr);
   pthread_attr_setstacksize(&attr, NUTTX_CONF_WRITER_STACK);
   sp.sched_priority = NUTTX_CONF_WRITER_PRIO;
@@ -489,6 +669,12 @@ static int conf_start_writer(void)
     {
       pthread_setname_np(tid, "conf_writer");
       pthread_detach(tid);
+    }
+
+  if (rc != 0)
+    {
+      free(g_queue);
+      g_queue = NULL;
     }
 
   return -rc;
@@ -541,30 +727,41 @@ int conf_save_one(const char *name, const char *value)
       g_writer_started = true;
     }
 
-  for (i = 0; i < g_queue_count; i++)
+  for (; ; )
     {
-      if (strcmp(g_queue[i].name, name) == 0)
+      for (i = 0; i < g_queue_count; i++)
         {
-          p = &g_queue[i];
+          if (strcmp(g_queue[i].name, name) == 0)
+            {
+              p = &g_queue[i];
+              break;
+            }
+        }
+
+      if (g_frozen || p != NULL ||
+          g_queue_count + g_active_count < NUTTX_CONF_QUEUE_MAX)
+        {
           break;
         }
+
+      pthread_cond_wait(&g_space_cond, &g_save_lock);
+    }
+
+  if (g_frozen)
+    {
+      pthread_mutex_unlock(&g_save_lock);
+      free(vcopy);
+      return 0;
     }
 
   if (p == NULL)
     {
-      /* Bounded queue: wait for the writer only when it is full. */
-
-      while (g_queue_count == NUTTX_CONF_QUEUE_MAX && !g_frozen)
-        {
-          pthread_cond_wait(&g_space_cond, &g_save_lock);
-        }
-
-      ncopy = g_frozen ? NULL : strdup(name);
+      ncopy = strdup(name);
       if (ncopy == NULL)
         {
           pthread_mutex_unlock(&g_save_lock);
           free(vcopy);
-          return g_frozen ? 0 : -ENOMEM;
+          return -ENOMEM;
         }
 
       p = &g_queue[g_queue_count++];
@@ -572,6 +769,7 @@ int conf_save_one(const char *name, const char *value)
       p->value = NULL;
     }
 
+  p->seq = ++g_submitted_seq;
   free(p->value);
   p->value = vcopy;
   pthread_cond_signal(&g_save_cond);
