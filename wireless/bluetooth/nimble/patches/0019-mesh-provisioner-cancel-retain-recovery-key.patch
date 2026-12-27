@@ -1,0 +1,96 @@
+--- a/nimble/host/mesh/include/mesh/main.h
++++ b/nimble/host/mesh/include/mesh/main.h
+@@ -501,6 +501,20 @@
+  */
+ int bt_mesh_prov_link_cancel(void);
+ 
++/** @brief Cancel a provisioner link while retaining recovery credentials.
++ *
++ * If Provisioning Data may have reached the peer, retain its CDB node and
++ * device key for an owner-managed Config Node Reset. Queue its settings save
++ * when enabled; the caller must verify durability and remove the node after
++ * recovery. Before Provisioning Data, normal provisional-node deletion applies.
++ * Call from the host owner and wait for link_close before inspecting the CDB.
++ * This never reports remote reset acknowledgement or local cleanup completion.
++ *
++ * @return Zero when close was requested, -EALREADY without an active owned
++ *         link, or -ENOTSUP when the CDB is disabled.
++ */
++int bt_mesh_prov_link_cancel_retain(void);
++
+ /** @brief Check if the local node has been provisioned.
+  *
+  *  This API can be used to check if the local node has been provisioned
+--- a/nimble/host/mesh/src/provisioner.c
++++ b/nimble/host/mesh/src/provisioner.c
+@@ -32,6 +32,8 @@
+ 	uint16_t net_idx;
+ 	uint8_t attention_duration;
+ 	uint8_t uuid[16];
++	bool data_may_have_reached_node;
++	bool retain_on_close;
+ } prov_device;
+ 
+ #if !MYNEWT_VAL(BLE_MESH_CDB)
+@@ -47,9 +49,22 @@
+ 	SST_STATE("reset_state");
+ #if MYNEWT_VAL(BLE_MESH_CDB)
+ 	if (prov_device.node != NULL) {
+-		bt_mesh_cdb_node_del(prov_device.node, false);
++		if (prov_device.retain_on_close &&
++		    prov_device.data_may_have_reached_node) {
++			/* Keep the device key for owner-managed Config Node Reset.
++			 * Saving is queued; the owner must verify durable storage.
++			 */
++			if (IS_ENABLED(CONFIG_BT_SETTINGS)) {
++				bt_mesh_cdb_node_store(prov_device.node);
++			}
++			prov_device.node = NULL;
++		} else {
++			bt_mesh_cdb_node_del(prov_device.node, false);
++		}
+ 	}
+ #endif
++	prov_device.retain_on_close = false;
++	prov_device.data_may_have_reached_node = false;
+ 	return bt_mesh_prov_reset_state(pub_key_ready);
+ }
+ 
+@@ -82,6 +97,26 @@
+ 
+ 	prov_link_close(PROV_BEARER_LINK_STATUS_FAIL);
+ 	return 0;
++}
++
++int bt_mesh_prov_link_cancel_retain(void)
++{
++#if MYNEWT_VAL(BLE_MESH_CDB)
++	if (!atomic_test_bit(bt_mesh_prov_link.flags, LINK_ACTIVE) ||
++	    !atomic_test_bit(bt_mesh_prov_link.flags, PROVISIONER) ||
++	    bt_mesh_prov_link.bearer == NULL) {
++		return -EALREADY;
++	}
++
++	/* Provisioning Data may have committed remotely before Complete arrives.
++	 * Keep provisional ownership until reset_state() drains the bearer.
++	 */
++	prov_device.retain_on_close = true;
++	prov_link_close(PROV_BEARER_LINK_STATUS_FAIL);
++	return 0;
++#else
++	return -ENOTSUP;
++#endif
+ }
+ 
+ static void send_invite(void)
+@@ -588,6 +623,10 @@
+ 		goto done;
+ 	}
+ 
++	/* A failed bearer send may already have transmitted data. Mark before
++	 * handing it off so cancellation conservatively retains the device key.
++	 */
++	prov_device.data_may_have_reached_node = true;
+ 	if (bt_mesh_prov_send(pdu, NULL)) {
+ 		BT_ERR("Failed to send Provisioning Data");
+ 		goto done;
